@@ -1,0 +1,22 @@
+{
+    "name": "riftwache",
+    "version": "1.0.0",
+    "private": true,
+    "type": "module",
+    "engines": {
+        "node": "^20.19.0 || >=22.12.0"
+    },
+    "scripts": {
+        "dev": "vite",
+        "build": "vite build",
+        "preview": "vite preview",
+        "format": "oxfmt .",
+        "format:check": "oxfmt --check .",
+        "test": "node scripts/test.cjs",
+        "pack": "node scripts/pack.cjs"
+    },
+    "devDependencies": {
+        "oxfmt": "0.84.0",
+        "vite": "8.4.6"
+    }
+}
