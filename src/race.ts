@@ -14,16 +14,49 @@ import {
     sin,
     sqrt,
     TAU,
-} from "./math.js";
+} from "./math.ts";
 
-function randomSource(seed) {
+type CurvePart = [amplitude: number, frequency: number, phase: number];
+type TrackDefinition = {
+    name: string;
+    length: number;
+    level: string;
+    gates: number;
+    curve: CurvePart[];
+    light: [number, number, number];
+    mist: number;
+    ocean: number;
+    cap: number;
+    cliff: number;
+    trim: number;
+    glow: number;
+};
+type Hoop = { z: number; x: number; air: boolean; h: number; index: number };
+type Marker = { z: number; x: number };
+type Ship = {
+    z: number;
+    x: number;
+    v: number;
+    dx: number;
+    roll: number;
+    y: number;
+    tilt: number;
+    jump: number;
+    paint: number;
+    burst: number;
+    i: number;
+};
+type RaceEvent = "hit" | "boost" | "jump" | "land" | "air" | "perfect" | "gate" | "miss" | "warp";
+type Paint = { name: string; color: number; unlock?: string; free?: boolean };
+
+function randomSource(seed: number): () => number {
     let n = seed >>> 0;
     return function () {
         n = (1664525 * n + 1013904223) >>> 0;
         return n / 4294967296;
     };
 }
-const tracks = [
+const tracks: TrackDefinition[] = [
     {
         name: "Azure Reach",
         length: 3600,
@@ -79,7 +112,7 @@ const tracks = [
         glow: 0x48f5ff,
     },
 ];
-const paints = [
+const paints: Paint[] = [
     { name: "Solar flare", color: 0xffb900, unlock: "", free: true },
     { name: "Fire coral", color: 0xff3535, unlock: "", free: true },
     { name: "Lagoon", color: 0x00eee1, unlock: "", free: true },
@@ -88,7 +121,7 @@ const paints = [
     { name: "Sakura", color: 0xff5ca9, unlock: "Win a race against the fleet." },
 ];
 const names = ["MAKO", "NOVA", "KAI", "LYNX", "VEX"];
-const timeString = (n) =>
+const timeString = (n: number): string =>
     n > 0
         ? floor(n / 60) +
           ":" +
@@ -96,14 +129,34 @@ const timeString = (n) =>
           "." +
           String(floor(n * 100) % 100).padStart(2, "0")
         : "0:00.00";
-const rankString = (n) => n + ["th", "st", "nd", "rd", "th", "th", "th"][n];
+const rankString = (n: number): string => n + ["th", "st", "nd", "rd", "th", "th", "th"][n];
 const JUMP = 78,
     JHEIGHT = 8.7;
-function wave(z, x, t) {
+function wave(z: number, x: number, t: number): number {
     return 0.18 * sin(z * 0.2 + x * 0.06 + t * 1.1) + 0.09 * sin(z * 0.32 - x * 0.35 + t * 2.5);
 }
 class Course {
-    constructor(id, sector = -1, seed = 0) {
+    id: number;
+    sector: number;
+    seed: number;
+    name: string;
+    length: number;
+    level: string;
+    gates: number;
+    curve: CurvePart[];
+    light: [number, number, number];
+    mist: number;
+    ocean: number;
+    cap: number;
+    cliff: number;
+    trim: number;
+    glow: number;
+    hoops: Hoop[];
+    blocks: Marker[];
+    ramps: Marker[];
+    interval: number;
+
+    constructor(id: number, sector = -1, seed = 0) {
         Object.assign(this, tracks[id]);
         this.id = id;
         this.sector = sector;
@@ -111,11 +164,14 @@ class Course {
         if (sector >= 0) {
             this.length = max(1330, 1650 - 45 * sector);
             this.gates = 12;
-            this.curve = this.curve.map(([a, f, p], i) => [
-                a * (1 + min(0.31, 0.029 * sector)),
-                f,
-                p + (seed % 996) * 0.035 + i * sector,
-            ]);
+            this.curve = this.curve.map(
+                ([a, f, p], i) =>
+                    [
+                        a * (1 + min(0.31, 0.029 * sector)),
+                        f,
+                        p + (seed % 996) * 0.035 + i * sector,
+                    ] as CurvePart,
+            );
         }
         const rand = randomSource(580 + pseudoSeed(id) + seed + max(0, sector) * 101);
         this.hoops = [];
@@ -150,26 +206,26 @@ class Course {
             }
         }
     }
-    center(z) {
+    center(z: number): number {
         let s = 0;
         for (const [a, f, p] of this.curve) s += a * sin(f * z + p);
         return s;
     }
-    slope(z) {
+    slope(z: number): number {
         let s = 0;
         for (const [a, f, p] of this.curve) s += a * f * cos(f * z + p);
         return s;
     }
-    bend(z) {
+    bend(z: number): number {
         let s = 0;
         for (const [a, f, p] of this.curve) s -= a * f * f * sin(f * z + p);
         return s;
     }
 }
-function pseudoSeed(n) {
+function pseudoSeed(n: number): number {
     return (n + 1) * 1249;
 }
-function body(i, paint) {
+function body(i: number, paint: number): Ship {
     return {
         z: i < 0 ? 0 : 5 + floor(i / 2) * 6,
         x: i < 0 ? 0 : [-5, 5, -9, 9, 0][i],
@@ -184,13 +240,53 @@ function body(i, paint) {
         i,
     };
 }
-function flight(b) {
+function flight(b: Ship): void {
     const u = clamp((b.z - b.jump) / JUMP);
     b.y = 4 * JHEIGHT * u * (1 - u);
     b.tilt = u > 0 && u < 1 ? 0.26 * (1 - u * 2) : 0;
 }
 class Race {
-    constructor(course, trial, paint, replay, fx) {
+    course: Course;
+    trial: boolean;
+    endless: boolean;
+    shields: number;
+    score: number;
+    warp: number;
+    passed: number;
+    bonus: number;
+    ship: Ship;
+    rivals: Ship[];
+    replay: number[] | null;
+    ghost: Ship | null;
+    samples: number[];
+    time: number;
+    charge: number;
+    turbo: number;
+    hits: number;
+    combo: number;
+    recordChain: number;
+    flash: number;
+    shake: number;
+    impact: number;
+    place: number;
+    event: (event: RaceEvent) => void;
+    finished: boolean;
+    target: number;
+    distanceLeft: number;
+    draft: number;
+    topSpeed: number;
+    jumps: number;
+    speedKick: number;
+    nextBlock: number;
+    nextRamp: number;
+
+    constructor(
+        course: Course,
+        trial: boolean,
+        paint: number,
+        replay: number[] | null,
+        fx: (event: RaceEvent) => void,
+    ) {
         this.course = course;
         this.trial = trial;
         this.endless = course.sector >= 0;
@@ -235,14 +331,14 @@ class Race {
         let at = this.time * 10;
         let j = min(floor(at), a.length / 4 - 2) * 4,
             d = clamp(at - j / 4);
-        const val = (i) => mix(a[j + i], a[j + i + 4], d);
+        const val = (i: number) => mix(a[j + i], a[j + i + 4], d);
         h.z = val(0) * 0.1;
         h.x = val(1) * 0.01;
         h.y = val(2) * 0.01;
         h.roll = val(3) * 0.01;
         h.v = 45;
     }
-    bonk(side) {
+    bonk(side: number): void {
         let b = this.ship;
         if (this.impact > 0) return;
         b.v = max(17, b.v * 0.58);
@@ -254,7 +350,7 @@ class Race {
         b.dx = side * 9;
         this.event("hit");
     }
-    ai(b, dt) {
+    ai(b: Ship, dt: number): void {
         let c = this.course,
             i = b.i,
             z = b.z,
@@ -281,7 +377,7 @@ class Race {
             b.jump = g.z - JUMP * 0.5;
         flight(b);
     }
-    tick(dt, input, boost) {
+    tick(dt: number, input: number, boost: boolean): void {
         if (this.finished) return;
         const b = this.ship,
             c = this.course;
@@ -414,3 +510,4 @@ class Race {
 }
 
 export { Course, Race, body, names, paints, randomSource, rankString, timeString, tracks, wave };
+export type { Hoop, Marker, RaceEvent, Ship, TrackDefinition };

@@ -1,16 +1,38 @@
-import { Lite } from "./lite.js";
-import { effects, sizeFx, Sound, sparks } from "./effects.js";
-import { Course, paints, Race, rankString, timeString, tracks } from "./race.js";
-import { abs, clamp, floor, max, min, mix, round } from "./math.js";
-import { Renderer } from "./graphics.js";
+import { Lite } from "./lite.ts";
+import { effects, sizeFx, Sound, sparks } from "./effects.ts";
+import { Course, paints, Race, rankString, timeString, tracks } from "./race.ts";
+import type { RaceEvent } from "./race.ts";
+import { abs, clamp, floor, max, min, mix, round } from "./math.ts";
+import { Renderer } from "./graphics.ts";
 
-const $ = (id) => document.getElementById(id),
-    $all = (s) => Array.from(document.querySelectorAll(s));
-const ui = Object.fromEntries($all("[id]").map((el) => [el.id, el]));
-const symbol = (id) => '<svg aria-hidden="true"><use href="#' + id + '"/></svg>';
+type SaveData = {
+    times?: Record<string, { race?: number; trial?: number; place?: number }>;
+    ghosts?: Record<string, number[]>;
+    track?: number;
+    mode?: number;
+    paint?: number;
+    audio?: boolean;
+    finished?: boolean;
+    expert?: boolean;
+    won?: boolean;
+    wins?: number;
+    streak?: number;
+    speed?: number;
+    high?: number;
+};
+type CustomSteer = { id: number; x: number; base: number; target: number };
+
+const $ = (id: string): HTMLElement & { disabled?: boolean } =>
+        document.getElementById(id) as HTMLElement & { disabled?: boolean },
+    $all = (s: string): HTMLElement[] => Array.from(document.querySelectorAll<HTMLElement>(s));
+const ui = Object.fromEntries($all("[id]").map((el) => [el.id, el])) as Record<
+    string,
+    HTMLElement & { disabled?: boolean }
+>;
+const symbol = (id: string): string => '<svg aria-hidden="true"><use href="#' + id + '"/></svg>';
 const touch = () => matchMedia("(pointer:coarse)").matches || innerWidth <= 780;
 const calm = matchMedia("(prefers-reduced-motion:reduce)").matches;
-let memory = {},
+let memory: SaveData = {},
     storage = true;
 try {
     memory =
@@ -35,10 +57,10 @@ let paint = paints[memory.paint] ? memory.paint : 0,
     draftPaint = paint;
 let state = "menu",
     dialog = "",
-    race = null,
-    renderer = null,
-    studio = null,
-    studioCV = null;
+    race: Race | null = null,
+    renderer: Renderer | Lite | null = null,
+    studio: Renderer | Lite | null = null,
+    studioCV: HTMLCanvasElement | null = null;
 let sound = new Sound(memory.audio !== false);
 let angle = 0.59,
     dragShip = false,
@@ -55,17 +77,17 @@ let time = 0,
     eventUntil = 0,
     ready = false,
     noticeColor = "";
-let held = new Set(),
-    pointers = new Map(),
-    customSteer = null,
+let held = new Set<string>(),
+    pointers = new Map<number, string>(),
+    customSteer: CustomSteer | null = null,
     boostTap = 0;
 const clockStep = 1 / 120,
     trial = () => mode === 1,
     endless = () => mode === 2,
     modeName = () => (endless() ? "Rift run" : trial() ? "Time trial" : "Fleet race");
-const achieved = (i) =>
+const achieved = (i: number): boolean =>
     paints[i].free || [false, false, false, !!memory.finished, !!memory.expert, !!memory.won][i];
-function controlName(el, icon, label) {
+function controlName(el: HTMLElement, icon: string, label: string): void {
     el.innerHTML = symbol(icon);
     el.title = label;
     el.setAttribute("aria-label", label);
@@ -115,7 +137,9 @@ function tap() {
 function displayCourse() {
     ui.place.textContent = tracks[courseId].name;
     ui.modeLabel.textContent = "Course 0" + (courseId + 1) + " / 03";
-    ui.track.querySelector(".thumb").style.setProperty("--offset", courseId * 50 + "%");
+    ui.track
+        .querySelector<HTMLElement>(".thumb")!
+        .style.setProperty("--offset", courseId * 50 + "%");
     ui.modeButton.innerHTML =
         symbol(trial() ? "time" : "flag") +
         "<span>" +
@@ -129,19 +153,19 @@ function displayCourse() {
     memory.track = courseId;
     memory.mode = mode;
 }
-function changeTrack(d) {
+function changeTrack(d: number): void {
     courseId = (courseId + d + 3) % 3;
     displayCourse();
     save();
     tap();
 }
-function primary(id, title, icon = "flag") {
+function primary(id: string, title: string, icon = "flag"): string {
     return '<button id="' + id + '" class="primary">' + symbol(icon) + title + "</button>";
 }
-function secondary(id, title, icon) {
+function secondary(id: string, title: string, icon: string): string {
     return '<button class="secondary" id="' + id + '">' + symbol(icon) + title + "</button>";
 }
-function modal(name, title, contents, width = "", close = true) {
+function modal(name: string, title: string, contents: string, width = "", close = true): void {
     dialog = name;
     ui.overlay.hidden = false;
     ui.panel.className = width;
@@ -192,7 +216,7 @@ function menu() {
     ui.race.blur();
 }
 function howTo() {
-    const row = (icon, title, info) =>
+    const row = (icon: string, title: string, info: string) =>
         '<div class="row">' +
         symbol(icon) +
         "<div><h3>" +
@@ -283,7 +307,7 @@ function chooseCourse() {
                     ? +el.dataset.track === selection
                     : +el.dataset.mode === setting;
             el.classList.toggle("active", on);
-            el.setAttribute("aria-pressed", on);
+            el.setAttribute("aria-pressed", String(on));
         });
         $("modeHelp").textContent =
             setting === 2
@@ -292,7 +316,7 @@ function chooseCourse() {
                   ? "Outrun five pilots. Use their wakes to charge your boost and take the lead."
                   : ghostRuns[selection]
                     ? "Chase your personal best of " +
-                      timeString(times[selection].trial) +
+                      timeString(times[selection]?.trial ?? 0) +
                       " on " +
                       tracks[selection].name +
                       "."
@@ -303,7 +327,7 @@ function chooseCourse() {
     $all("[data-track]").forEach(
         (b) =>
             (b.onclick = () => {
-                selection = +b.dataset.track;
+                selection = Number(b.dataset.track);
                 tap();
                 update();
             }),
@@ -311,7 +335,7 @@ function chooseCourse() {
     $all("[data-mode]").forEach(
         (b) =>
             (b.onclick = () => {
-                setting = +b.dataset.mode;
+                setting = Number(b.dataset.mode);
                 tap();
                 update();
             }),
@@ -422,13 +446,13 @@ function hangar() {
             : p.unlock;
         $all("[data-paint]").forEach((el, i) => {
             el.classList.toggle("active", i === draftPaint);
-            el.setAttribute("aria-pressed", draftPaint === i);
+            el.setAttribute("aria-pressed", String(draftPaint === i));
         });
         $("equip").innerHTML = achieved(draftPaint)
             ? symbol("check") + (draftPaint === paint ? "Done" : "Equip")
             : symbol("lock") + "Locked";
         $("equip").disabled = !achieved(draftPaint);
-        $("equip").style.opacity = achieved(draftPaint) ? 1 : 0.5;
+        $("equip").style.opacity = achieved(draftPaint) ? "1" : "0.5";
     }
     $all("[data-paint]").forEach(
         (b) =>
@@ -447,12 +471,12 @@ function hangar() {
     };
     update();
 }
-function showNotice(msg, seconds, color = "#fff") {
+function showNotice(msg: string, seconds: number, color = "#fff"): void {
     eventText = msg;
     eventUntil = race.time + seconds;
     noticeColor = color;
 }
-function onEvent(e) {
+function onEvent(e: RaceEvent): void {
     sound.fx(e);
     if (e === "warp") {
         showNotice(race.course.name, 1.83, "#ffef6a");
@@ -496,15 +520,15 @@ function begin() {
     resetKeys();
     dismiss();
     state = "transition";
-    document.activeElement?.blur();
+    (document.activeElement as HTMLElement | null)?.blur();
     ui.wipe.classList.remove("run");
     void ui.wipe.offsetHeight;
     ui.wipe.classList.add("run");
     if (!renderer) {
         try {
-            renderer = new Renderer(ui.scene);
+            renderer = new Renderer(ui.scene as HTMLCanvasElement);
         } catch (e) {
-            console.warn("Using canvas graphics.", e.message);
+            console.warn("Using canvas graphics.", e instanceof Error ? e.message : e);
             const cv = document.createElement("canvas");
             cv.id = "scene";
             ui.scene.replaceWith(cv);
@@ -515,7 +539,7 @@ function begin() {
     let c = endless()
         ? new Course(courseId, 0, floor(Math.random() * 4294967296))
         : new Course(courseId);
-    race = new Race(c, trial(), paints[paint].color, ghostRuns[courseId], onEvent);
+    race = new Race(c, trial(), paints[paint].color, ghostRuns[courseId] ?? null, onEvent);
     count = 3;
     previousTick = -1;
     accumulator = 0;
@@ -550,7 +574,7 @@ function begin() {
         calm ? 0 : 245,
     );
 }
-let resumeState;
+let resumeState = "menu";
 function pause() {
     if (state !== "count" && state !== "racing") return;
     resumeState = state;
@@ -649,7 +673,7 @@ function results() {
     const old = paints.map((_, i) => !!achieved(i)),
         isWin = !trial() && race.place === 1;
     let q = (times[courseId] ??= {}),
-        key = trial() ? "trial" : "race",
+        key: "trial" | "race" = trial() ? "trial" : "race",
         was = q[key];
     if (!was || race.time < was) {
         q[key] = race.time;
@@ -719,7 +743,7 @@ function hud() {
         b = r.ship,
         course = r.course;
     if (r.endless) ui.position.textContent = r.score.toLocaleString();
-    else if (!trial()) ui.position.textContent = r.place;
+    else if (!trial()) ui.position.textContent = String(r.place);
     else
         ui.position.textContent = r.ghost
             ? (b.z >= r.ghost.z ? "+" : "−") + round(abs(b.z - r.ghost.z)) + " m"
@@ -729,7 +753,7 @@ function hud() {
     ui.distance.textContent = r.endless
         ? "Rift " + (course.sector + 1)
         : max(0, round(course.length - b.z)) + " m";
-    ui.kmh.textContent = round(b.v * 3.6);
+    ui.kmh.textContent = String(round(b.v * 3.6));
     ui.gates.textContent = r.endless
         ? "♦".repeat(r.shields) + "♢".repeat(3 - r.shields)
         : r.hits + " / " + course.gates;
@@ -745,7 +769,7 @@ function hud() {
     let u = [b, ...r.rivals];
     if (r.ghost) u.push(r.ghost);
     for (let i = 0; i < u.length; i++)
-        ui.line.children[i].style.left = clamp(u[i].z / course.length) * 100 + "%";
+        (ui.line.children[i] as HTMLElement).style.left = clamp(u[i].z / course.length) * 100 + "%";
     let pct = clamp(b.z / course.length) * 100 + "%";
     ui.line.style.background =
         "linear-gradient(to right,#ffdb19 " + pct + ",#cde4eb77 " + pct + ")";
@@ -765,12 +789,12 @@ function hud() {
         ui.hint.textContent = "Aim for the gold ramp";
     else ui.hint.textContent = "";
 }
-function keys() {
+function keys(): [number, boolean] {
     const left =
         held.has("KeyA") || held.has("ArrowLeft") || [...pointers.values()].includes("left");
     const right =
         held.has("KeyD") || held.has("ArrowRight") || [...pointers.values()].includes("right");
-    let steer = right - left;
+    let steer = Number(right) - Number(left);
     if (customSteer && !steer) steer = clamp((customSteer.target - race.ship.x) * 0.44, -1, 1);
     return [
         steer,
@@ -781,13 +805,13 @@ function keys() {
             [...pointers.values()].includes("boost"),
     ];
 }
-function step(dt) {
+function step(dt: number): void {
     if (state === "count") {
         count -= dt;
         let n = Math.ceil(count);
         if (n !== previousTick) {
             previousTick = n;
-            ui.callout.textContent = n > 0 ? n : "GO";
+            ui.callout.textContent = n > 0 ? String(n) : "GO";
             sound.fx(n > 0 ? "tick" : "start");
         }
         if (count <= 0) {
@@ -818,7 +842,7 @@ function step(dt) {
 }
 let avg = 16,
     slowFrames = 0;
-function frame(now) {
+function frame(now: number): void {
     let elapsed = max(0, now - lastNow),
         dt = min(0.09, elapsed * 0.001);
     lastNow = now;
@@ -915,7 +939,7 @@ function connect() {
             if (key === "KeyP" && state === "paused" && !e.repeat) resume();
             if (key === "Enter" && document.activeElement === ui.panel) {
                 e.preventDefault();
-                ui.panel.querySelector(".primary:not([disabled])")?.click();
+                ui.panel.querySelector<HTMLElement>(".primary:not([disabled])")?.click();
             }
             return;
         }
@@ -972,7 +996,7 @@ function connect() {
                 };
     }
     ui.hud.addEventListener("pointerdown", (e) => {
-        if (e.target.closest("button") || customSteer || !race) return;
+        if ((e.target as Element | null)?.closest("button") || customSteer || !race) return;
         if (e.button !== 0) return;
         ui.hud.setPointerCapture(e.pointerId);
         customSteer = { id: e.pointerId, x: e.clientX, base: race.ship.x, target: race.ship.x };
@@ -996,7 +1020,7 @@ function connect() {
         pause();
     });
     ui.scene.addEventListener("webglcontextrestored", () => {
-        renderer = new Renderer(ui.scene);
+        renderer = new Renderer(ui.scene as HTMLCanvasElement);
     });
     requestAnimationFrame(frame);
 }

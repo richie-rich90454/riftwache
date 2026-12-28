@@ -1,17 +1,36 @@
-import { body, randomSource, tracks, wave } from "./race.js";
-import { abs, atan2, clamp, cos, floor, max, min, PI, round, sin, TAU } from "./math.js";
-import { atlas, rgb, skimmer } from "./graphics.js";
+import { body, randomSource, tracks, wave } from "./race.ts";
+import type { Race, Ship } from "./race.ts";
+import { abs, atan2, clamp, cos, floor, max, min, PI, round, sin, TAU } from "./math.ts";
+import { atlas, rgb, skimmer } from "./graphics.ts";
+import type { RenderItem } from "./graphics.ts";
 
 // Canvas path for devices that cannot create a hardware-accelerated context.
 // The same hull vertices, course geometry and race simulation drive both views.
-function ink(color, gain = 1) {
+function ink(color: number | number[], gain = 1): string {
     let col = Array.isArray(color) ? color : rgb(color);
     return "rgb(" + col.map((v) => round(min(255, v * gain * 255))).join(",") + ")";
 }
 class Lite {
-    constructor(canvas) {
+    canvas: HTMLCanvasElement;
+    g: CanvasRenderingContext2D;
+    models: Map<string, ReturnType<typeof skimmer>>;
+    scale: number;
+    w = 0;
+    h = 0;
+    dim = 0;
+    s = 0;
+    c = 1;
+    f = 0;
+    oy = 0;
+    x = 0;
+    y = 0;
+    z = 0;
+    race!: Race;
+    renderShips: RenderItem[] = [];
+
+    constructor(canvas: HTMLCanvasElement) {
         this.canvas = canvas;
-        this.g = canvas.getContext("2d");
+        this.g = canvas.getContext("2d")!;
         this.models = new Map();
         this.scale = 1;
     }
@@ -29,7 +48,7 @@ class Lite {
         }
         this.g.clearRect(0, 0, w, h);
     }
-    project(x, y, z) {
+    project(x: number, y: number, z: number): [number, number, number, number] | null {
         x -= this.x;
         y -= this.y;
         z -= this.z;
@@ -38,7 +57,7 @@ class Lite {
         let scale = this.f / d;
         return [this.w * 0.5 + (x * this.c - z * this.s) * scale, this.oy - y * scale, scale, d];
     }
-    poly(points, fill) {
+    poly(points: any[], fill: string): void {
         if (!points.every((p) => !!p)) return;
         let g = this.g;
         g.beginPath();
@@ -48,7 +67,7 @@ class Lite {
         g.fillStyle = fill;
         g.fill();
     }
-    draw(item) {
+    draw(item: RenderItem): void {
         let { o, x, y, z, size, yaw, roll } = item,
             ph = o.tilt;
         const ch = cos(yaw),
@@ -60,7 +79,7 @@ class Lite {
         const identity = o.paint + ":" + (o.i >= 0);
         if (!this.models.has(identity)) this.models.set(identity, skimmer(o.paint, o.i >= 0));
         const v = this.models.get(identity).v;
-        let tris = [];
+        const tris: [number, number[][], string][] = [];
         for (let i = 0; i < v.length; i += 30) {
             let depth = 0,
                 tri = [];
@@ -87,7 +106,7 @@ class Lite {
         for (let face of tris) this.poly(face[1], face[2]);
         this.g.globalAlpha = 1;
     }
-    displayShip(color, angle, t) {
+    displayShip(color: number, angle: number, t: number): void {
         this.size();
         this.s = 0;
         this.c = 1;
@@ -106,7 +125,7 @@ class Lite {
             o: body(-1, color),
         });
     }
-    render(r, t, staging) {
+    render(r: Race, t: number, staging: number, _steady = false): void {
         this.race = r;
         this.size();
         let c = r.course,
@@ -156,16 +175,18 @@ class Lite {
                 0.55 + yy * 1.3,
             );
         }
-        const proj = (o, v = 0, x = 0, z = 0) => this.project(c.center(o.z) + o.x + x, v, o.z + z);
-        this.renderShips = [...r.rivals, b, r.ghost]
+        const proj = (o: { x: number; z: number }, v = 0, x = 0, z = 0) =>
+            this.project(c.center(o.z) + o.x + x, v, o.z + z);
+        const ships: (Ship | null)[] = [...r.rivals, b, r.ghost];
+        this.renderShips = ships
             .filter(
-                (o) =>
+                (o): o is Ship =>
                     o &&
                     o.z >= b.z - 3 &&
                     o.z <= b.z + 160 &&
                     (o === b || o.z > b.z + 4 || abs(o.x - b.x) > 4.5),
             )
-            .map((o) => ({
+            .map((o: Ship) => ({
                 o,
                 x: c.center(o.z) + o.x,
                 y: 1.03 + o.y + wave(o.z, o.x, t),
@@ -174,7 +195,7 @@ class Lite {
                 roll: o.roll,
                 size: o === b ? 1 : 0.79,
             }));
-        let draw = [];
+        const draw: [number, () => void][] = [];
         for (let j = floor((b.z - 9) / 15); j * 15 < b.z + 345; j++)
             for (let s of [-1, 1]) {
                 let z = j * 15,
@@ -224,12 +245,13 @@ class Lite {
                 ]);
             }
         for (let item of this.renderShips) draw.push([item.z, () => this.draw(item)]);
-        for (let o of [
+        const markers: { z: number; x: number; h?: number; air?: boolean }[] = [
             ...c.hoops,
             ...c.ramps,
             ...c.blocks,
             { z: c.length - (r.endless ? 75 : 0), x: 0 },
-        ]) {
+        ];
+        for (let o of markers) {
             if (o.z < b.z - 6 || o.z > b.z + 340) continue;
             const p = proj(o, o.h || 0);
             if (!p) continue;
@@ -238,11 +260,12 @@ class Lite {
                 o.z,
                 () => {
                     if (o.h) {
-                        for (let [rad, width, color] of [
+                        const ringStyles: [number, number, string][] = [
                             [7.9, 1.26, "#08233d"],
                             [8.1, 0.62, "#e6f2fe"],
                             [7.54, 0.39, o.air ? "#ffdb19" : "#35ffff"],
-                        ]) {
+                        ];
+                        for (let [rad, width, color] of ringStyles) {
                             g.strokeStyle = color;
                             g.lineWidth = k * width;
                             g.beginPath();

@@ -1,9 +1,12 @@
-import { names } from "./race.js";
-import { spraySeed } from "./graphics.js";
-import { abs, clamp, cos, max, min, mix, PI, round, sin, TAU } from "./math.js";
+import { names } from "./race.ts";
+import type { Race, Ship } from "./race.ts";
+import { spraySeed } from "./graphics.ts";
+import { Lite } from "./lite.ts";
+import type { RenderItem, Renderer } from "./graphics.ts";
+import { abs, clamp, cos, max, min, mix, PI, round, sin, TAU } from "./math.ts";
 
-const fxCV = document.getElementById("spray"),
-    ctx = fxCV.getContext("2d");
+const fxCV = document.getElementById("spray") as HTMLCanvasElement,
+    ctx = fxCV.getContext("2d")!;
 let vw = 0,
     vh = 0;
 function sizeFx() {
@@ -17,7 +20,7 @@ function sizeFx() {
     }
     ctx.clearRect(0, 0, vw, vh);
 }
-function glow(x, y, rad, alpha, channels = "77,235,255") {
+function glow(x: number, y: number, rad: number, alpha: number, channels = "77,235,255"): void {
     let a = ctx.createRadialGradient(x, y, 0, x, y, rad);
     a.addColorStop(0, "rgba(" + channels + "," + alpha + ")");
     a.addColorStop(0.32, "rgba(" + channels + "," + alpha * 0.52 + ")");
@@ -25,7 +28,7 @@ function glow(x, y, rad, alpha, channels = "77,235,255") {
     ctx.fillStyle = a;
     ctx.fillRect(x - rad, y - rad, 2 * rad, 2 * rad);
 }
-function sparks(t) {
+function sparks(t: number): void {
     sizeFx();
     const w = vw,
         h = vh;
@@ -43,10 +46,10 @@ function sparks(t) {
     }
     ctx.globalCompositeOperation = "source-over";
 }
-function projected(render, x, y, z) {
-    return render.project(x, y, z, vw, vh);
+function projected(render: Renderer | Lite, x: number, y: number, z: number) {
+    return render instanceof Lite ? render.project(x, y, z) : render.project(x, y, z, vw, vh);
 }
-function label(x, y, name, ghost) {
+function label(x: number, y: number, name: string, ghost: boolean): void {
     let size = clamp(vw / 130, 10, 15);
     ctx.font = "800 italic " + size + "px Arial";
     ctx.textAlign = "center";
@@ -61,7 +64,7 @@ function label(x, y, name, ghost) {
     ctx.lineTo(x, y + 11);
     ctx.fill();
 }
-function plumes(renderer, body, t, active) {
+function plumes(renderer: Renderer | Lite, body: RenderItem, t: number, active: boolean): void {
     let { x, y, z, yaw, roll, size, o } = body;
     const b = renderer.race.ship,
         isMe = o === b,
@@ -71,7 +74,7 @@ function plumes(renderer, body, t, active) {
     let strength = clamp(o.v / 43);
     const sx = sin(yaw),
         cx = cos(yaw);
-    function map(dx, dy, dz) {
+    function map(dx: number, dy: number, dz: number) {
         let u = dx * size * cos(roll) - (dy - dz * sin(o.tilt)) * size * sin(roll);
         let v = dx * size * sin(roll) + (dy - dz * sin(o.tilt)) * size * cos(roll);
         let w = (dz * cos(o.tilt) + dy * sin(o.tilt)) * size;
@@ -152,7 +155,7 @@ function plumes(renderer, body, t, active) {
     }
     ctx.restore();
 }
-function effects(renderer, r, t, steady) {
+function effects(renderer: Renderer | Lite, r: Race, t: number, steady: boolean): void {
     sizeFx();
     for (let craft of renderer.renderShips) plumes(renderer, craft, t, true);
     let g = r.course.hoops[r.target],
@@ -225,7 +228,16 @@ function effects(renderer, r, t, steady) {
 }
 // Engines and surf use filtered noise plus speed-dependent turbine harmonics.
 class Sound {
-    constructor(enabled) {
+    enabled: boolean;
+    ac: AudioContext | null = null;
+    master!: GainNode;
+    engine!: GainNode;
+    buf!: AudioBuffer;
+    filter!: BiquadFilterNode;
+    wash!: GainNode;
+    voices: [OscillatorNode, number][] = [];
+
+    constructor(enabled: boolean) {
         this.enabled = enabled;
         this.ac = null;
     }
@@ -233,7 +245,12 @@ class Sound {
         if (!this.enabled) return;
         try {
             if (!this.ac) {
-                const ac = (this.ac = new (window.AudioContext || window.webkitAudioContext)());
+                const AudioContextConstructor =
+                    window.AudioContext ||
+                    (window as Window & { webkitAudioContext?: typeof AudioContext })
+                        .webkitAudioContext;
+                if (!AudioContextConstructor) throw new Error("Web Audio is unavailable");
+                const ac = (this.ac = new AudioContextConstructor());
                 this.master = ac.createGain();
                 this.master.connect(ac.destination);
                 this.master.gain.value = 0.61;
@@ -275,7 +292,7 @@ class Sound {
         if (this.enabled) this.wake();
         else if (this.ac) this.master.gain.setTargetAtTime(0, this.ac.currentTime, 0.02);
     }
-    engineSound(ship) {
+    engineSound(ship: Ship | null): void {
         if (!this.ac) return;
         let t = this.ac.currentTime;
         this.engine.gain.setTargetAtTime(ship?.v > 0 ? 0.61 : ship ? 0.22 : 0, t, 0.06);
@@ -285,10 +302,17 @@ class Sound {
         this.filter.frequency.setTargetAtTime(400 + ship.v * 31, t, 0.05);
         this.wash.gain.setTargetAtTime(ship.y > 0.1 ? 0.14 : 0.32, t, 0.14);
     }
-    fx(id) {
+    fx(id: string): void {
         if (!this.ac || !this.enabled) return;
         let ac = this.ac;
-        const sweep = (a, b, d, v, type = "sine", delay = 0) => {
+        const sweep = (
+            a: number,
+            b: number,
+            d: number,
+            v: number,
+            type: OscillatorType | "noise" = "sine",
+            delay = 0,
+        ) => {
             let t = ac.currentTime + delay,
                 src,
                 out;

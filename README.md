@@ -34,6 +34,7 @@ Vite serves the game locally and builds the static site into `dist`.
 ```sh
 npm run build
 npm run preview
+npm run typecheck
 npm run format
 npm run format:check
 npm test
@@ -52,21 +53,22 @@ The workflow in `.github/workflows/deploy.yml` builds and deploys `dist` wheneve
 ├── .github/workflows/deploy.yml
 ├── index.html
 ├── scripts/
-│   ├── pack.cjs
-│   └── test.cjs
+│   ├── pack.ts
+│   └── test.ts
 ├── src/
 │   ├── assets/
-│   ├── effects.js
-│   ├── game.js
-│   ├── graphics.js
-│   ├── lite.js
-│   ├── main.js
-│   ├── math.js
-│   ├── race.js
+│   ├── effects.ts
+│   ├── game.ts
+│   ├── graphics.ts
+│   ├── lite.ts
+│   ├── main.ts
+│   ├── math.ts
+│   ├── race.ts
 │   └── ui.css
 ├── package.json
-├── vite.config.js
+├── tsconfig.json
+├── vite.config.ts
 └── .oxfmtrc.json
 ```
 
-`race.js` contains the simulation and course generator. `graphics.js` renders the WebGL scene, while `lite.js` provides a Canvas fallback. `effects.js` handles wake particles, engine plumes, and Web Audio. `game.js` connects input, menus, HUD, race states, and browser storage.
+`race.ts` contains the simulation and course generator. `graphics.ts` renders the WebGL scene, while `lite.ts` provides a Canvas fallback. `effects.ts` handles wake particles, engine plumes, and Web Audio. `game.ts` connects input, menus, HUD, race states, and browser storage.

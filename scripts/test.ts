@@ -1,14 +1,13 @@
-const assert = require("node:assert/strict");
+import assert from "node:assert/strict";
+import { Course, Race, timeString } from "../src/race.ts";
+import { abs, clamp, round } from "../src/math.ts";
 
-async function run() {
-    const { Course, Race, timeString } = await import("../src/race.js");
-    const { abs, clamp, round } = await import("../src/math.js");
-
+async function run(): Promise<void> {
     for (let i = 0; i < 3; i++) {
         const course = new Course(i);
 
         for (let kind = 0; kind < 5; kind++) {
-            const events = [];
+            const events: string[] = [];
             const race = new Race(course, false, 0, null, (event) => events.push(event));
             let control = 0;
             let boost = false;
@@ -66,7 +65,7 @@ async function run() {
                     ghost.tick(1 / 120, 0, false);
                 }
 
-                assert.ok(abs(ghost.ghost.z - course.length) < 0.2);
+                assert.ok(abs(ghost.ghost!.z - course.length) < 0.2);
                 assert.equal(ghost.finished, true);
             }
         }
@@ -101,7 +100,7 @@ async function run() {
     console.log("All course, ghost and survival checks passed.");
 }
 
-run().catch((error) => {
+void run().catch((error: unknown) => {
     console.error(error);
     process.exitCode = 1;
 });

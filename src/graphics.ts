@@ -1,19 +1,33 @@
-import { randomSource, tracks, wave } from "./race.js";
-import { abs, atan2, clamp, cos, floor, max, min, mix, PI, round, sin, sqrt, TAU } from "./math.js";
+import { Course, randomSource, tracks, wave } from "./race.ts";
+import type { Race, Ship } from "./race.ts";
+import { abs, atan2, clamp, cos, floor, max, min, mix, PI, round, sin, sqrt, TAU } from "./math.ts";
 
 // All model geometry is authored in metres. The track runs along positive Z.
-const rgb = (k) => [((k >> 16) & 255) / 255, ((k >> 8) & 255) / 255, (k & 255) / 255];
-const tint = (k, f) => rgb(k).map((v) => min(1, v * f));
-const vecSub = (a, b) => a.map((x, i) => x - b[i]);
-const cross = (a, b) => [
+type Vec3 = [number, number, number];
+type Mesh = { v: WebGLVertexArrayObject | null; b: WebGLBuffer | null; count: number };
+type Program = { program: WebGLProgram | null; [uniform: string]: any };
+export type RenderItem = {
+    o: Ship;
+    x: number;
+    y: number;
+    z: number;
+    yaw: number;
+    roll: number;
+    size: number;
+};
+
+const rgb = (k: number): Vec3 => [((k >> 16) & 255) / 255, ((k >> 8) & 255) / 255, (k & 255) / 255];
+const tint = (k: number, f: number): Vec3 => rgb(k).map((v) => min(1, v * f)) as Vec3;
+const vecSub = (a: number[], b: number[]): number[] => a.map((x, i) => x - b[i]);
+const cross = (a: number[], b: number[]): Vec3 => [
     a[1] * b[2] - a[2] * b[1],
     a[2] * b[0] - a[0] * b[2],
     a[0] * b[1] - a[1] * b[0],
 ];
-function normal(a, b, c) {
+function normal(a: number[], b: number[], c: number[]): Vec3 {
     let k = cross(vecSub(b, a), vecSub(c, a));
     let l = Math.hypot(...k) || 1;
-    return k.map((v) => v / l);
+    return k.map((v) => v / l) as Vec3;
 }
 const steel = 0xc0d1dd,
     black = 0x102032,
@@ -21,19 +35,37 @@ const steel = 0xc0d1dd,
     white = 0xf5fbff,
     cyan = 0x21ecff;
 class Model {
+    v: number[] = [];
+
     constructor() {
         this.v = [];
     }
-    tri(a, b, c, color, m = 0) {
+    tri(a: number[], b: number[], c: number[], color: number | number[], m = 0): void {
         let n = normal(a, b, c),
             col = Array.isArray(color) ? color : rgb(color);
         this.v.push(...a, ...n, ...col, m, ...b, ...n, ...col, m, ...c, ...n, ...col, m);
     }
-    quad(a, b, c, d, color, m = 0) {
+    quad(
+        a: number[],
+        b: number[],
+        c: number[],
+        d: number[],
+        color: number | number[],
+        m = 0,
+    ): void {
         this.tri(a, b, c, color, m);
         this.tri(c, d, a, color, m);
     }
-    box(x, y, z, w, h, l, color, m = 0) {
+    box(
+        x: number,
+        y: number,
+        z: number,
+        w: number,
+        h: number,
+        l: number,
+        color: number | number[],
+        m = 0,
+    ): void {
         const X = x + w * 0.5,
             Y = y + h * 0.5,
             Z = z + l * 0.5;
@@ -56,7 +88,7 @@ class Model {
         this.quad(a, b, f, e, color, m);
     }
     // Layered bevelled sections, running aft to bow.
-    hull(cx, sections, palette, m = 0) {
+    hull(cx: number, sections: number[][], palette: (number | number[])[], m = 0): void {
         let last;
         for (const [z, w, y, b, t] of sections) {
             let ring = [
@@ -82,8 +114,25 @@ class Model {
         }
         for (let j = 1; j < 7; j++) this.tri(last[0], last[j + 1], last[j], palette[0], m);
     }
-    band(x, y, z, r, R, z1, z2, angle, end, steps, c, m = 0) {
-        const point = (a, r0, v) => [x + r0 * cos(a), y + r0 * sin(a), z + v];
+    band(
+        x: number,
+        y: number,
+        z: number,
+        r: number,
+        R: number,
+        z1: number,
+        z2: number,
+        angle: number,
+        end: number,
+        steps: number,
+        c: number | number[],
+        m = 0,
+    ): void {
+        const point = (a: number, r0: number, v: number) => [
+            x + r0 * cos(a),
+            y + r0 * sin(a),
+            z + v,
+        ];
         for (let j = 0; j < steps; j++) {
             let a = mix(angle, end, j / steps),
                 b = mix(angle, end, (j + 1) / steps);
@@ -104,7 +153,7 @@ class Model {
         }
     }
 }
-function skimmer(paint, simple = false) {
+function skimmer(paint: number, simple = false): Model {
     const q = new Model();
     const gold = paint,
         shade = tint(gold, 0.68),
@@ -146,7 +195,7 @@ function skimmer(paint, simple = false) {
         );
     for (const side of [-1, 1]) {
         const s = side;
-        const p = (x, h, z) => [s * x, h, z];
+        const p = (x: number, h: number, z: number) => [s * x, h, z];
         let a = p(0.73, 0.22, 1.15),
             b = p(2.94, 0.08, -1.56),
             c = p(3, 0.14, -2.04),
@@ -278,7 +327,7 @@ function skimmer(paint, simple = false) {
         q.box(0, 0.478 + i * 0.01, -1.35 + i * 0.12, 0.35, 0.028, 0.064, coal);
     return q;
 }
-function gateModel(air) {
+function gateModel(air: boolean): Model {
     let q = new Model(),
         r = 7.35;
     let color = air ? 0xffdb19 : 0x2afaff;
@@ -342,7 +391,7 @@ function barrier() {
 }
 function launchPad() {
     let q = new Model();
-    const p = (x, z, top = 0.04) => [x, 0.08 + (z + 13) * 0.068 + top, z];
+    const p = (x: number, z: number, top = 0.04) => [x, 0.08 + (z + 13) * 0.068 + top, z];
     q.quad(p(-6.25, -13, 0), p(6.25, -13, 0), p(6.25, 1, 0), p(-6.25, 1, 0), 0x232830);
     for (let s of [-1, 1]) {
         q.quad(p(5.53 * s, -13), p(6.25 * s, -13), p(6.25 * s, 1), p(5.53 * s, 1), 0xffbb09, 1);
@@ -394,7 +443,15 @@ function finishLine() {
             q.box(i + 0.5, 0.11, j - 2, 1, 0.09, 1, (i + j) % 2 === 0 ? black : white, 1);
     return q;
 }
-function cliffs(q, x, z, r, height, type, rand) {
+function cliffs(
+    q: Model,
+    x: number,
+    z: number,
+    r: number,
+    height: number,
+    type: Course,
+    rand: () => number,
+): void {
     let m = 10;
     let last,
         angle = rand() * TAU;
@@ -438,7 +495,7 @@ function cliffs(q, x, z, r, height, type, rand) {
     for (let j = 0; j < m; j++)
         q.tri(last[j], last[(j + 1) % m], [x + ax, height, z + az], type.cap, 5);
 }
-function tower(q, x, z, h, style, rand) {
+function tower(q: Model, x: number, z: number, h: number, style: Course, rand: () => number): void {
     let k = h / 25;
     q.box(x, h * 0.38, z, 5 * k, h * 0.89, 5 * k, coal);
     q.box(x + k * 0.6, h * 0.51, z, 3.2 * k, h * 1.02, 3.2 * k, steel);
@@ -469,7 +526,7 @@ function tower(q, x, z, h, style, rand) {
     q.box(x, h * 1.09, z, 0.25 * k, h * 0.2, 0.29 * k, black);
     q.box(x, h * 1.19, z, 0.48 * k, 0.48 * k, 0.48 * k, 0xff493a, 1);
 }
-function chunkGeometry(c, start) {
+function chunkGeometry(c: Course, start: number): Model {
     const q = new Model(),
         rand = randomSource(9721 + start * 3471 + c.id);
     for (let s of [-1, 1]) {
@@ -583,7 +640,7 @@ function chunkGeometry(c, start) {
     }
     return q;
 }
-function buildSpraySeed() {
+function buildSpraySeed(): number[][] {
     let rand = randomSource(1024);
     return Array.from({ length: 290 }, (_, i) => [
         i % 2 === 0 ? 1 : -1,
@@ -732,12 +789,14 @@ void main(){
 }`;
 const atlas = new Image();
 atlas.src = new URL("./assets/horizons.webp", import.meta.url).href;
-function buildProgram(g, vs, fs) {
+const hangarCourse = new Course(0);
+function buildProgram(g: WebGL2RenderingContext, vs: string, fs: string): Program {
     const pr = g.createProgram();
-    for (let [type, code] of [
+    const shaders: [number, string][] = [
         [g.VERTEX_SHADER, vs],
         [g.FRAGMENT_SHADER, fs],
-    ]) {
+    ];
+    for (let [type, code] of shaders) {
         let shader = g.createShader(type);
         g.shaderSource(shader, code);
         g.compileShader(shader);
@@ -748,7 +807,7 @@ function buildProgram(g, vs, fs) {
     }
     g.linkProgram(pr);
     if (!g.getProgramParameter(pr, g.LINK_STATUS)) throw new Error(g.getProgramInfoLog(pr));
-    let u = { program: pr };
+    let u: Program = { program: pr };
     for (let j = 0; j < g.getProgramParameter(pr, g.ACTIVE_UNIFORMS); j++) {
         let name = g.getActiveUniform(pr, j).name;
         u[name] = g.getUniformLocation(pr, name);
@@ -756,7 +815,34 @@ function buildProgram(g, vs, fs) {
     return u;
 }
 class Renderer {
-    constructor(canvas, studio = false) {
+    canvas: HTMLCanvasElement;
+    studio: boolean;
+    meshes: Map<string, Mesh>;
+    chunks: Map<number, Mesh>;
+    scale: number;
+    gl!: WebGL2RenderingContext;
+    main!: Program;
+    ocean!: Program;
+    noise: WebGLTexture | null = null;
+    sky: WebGLTexture | null = null;
+    fb: WebGLFramebuffer | null = null;
+    tex: WebGLTexture | null = null;
+    dep: WebGLRenderbuffer | null = null;
+    loaded = false;
+    w = 0;
+    h = 0;
+    rw = 0;
+    rh = 0;
+    course!: Course;
+    time = 0;
+    eye: Vec3 = [0, 0, 0];
+    s = 0;
+    c = 1;
+    lens: [number, number, number, number] = [0, 0, 0, 0];
+    race!: Race;
+    renderShips: RenderItem[] = [];
+
+    constructor(canvas: HTMLCanvasElement, studio = false) {
         this.canvas = canvas;
         this.studio = studio;
         this.meshes = new Map();
@@ -808,7 +894,7 @@ class Renderer {
         g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, g.RGBA, g.UNSIGNED_BYTE, atlas);
         this.loaded = true;
     }
-    bind(model) {
+    bind(model: Model): Mesh {
         const g = this.gl,
             v = g.createVertexArray(),
             b = g.createBuffer();
@@ -822,13 +908,13 @@ class Renderer {
         g.bindVertexArray(null);
         return { v, b, count: model.v.length / 10 };
     }
-    release(model) {
+    release(model: Mesh): void {
         this.gl.deleteBuffer(model.b);
         this.gl.deleteVertexArray(model.v);
     }
-    asset(key, make) {
+    asset(key: string, make: () => Model): Mesh {
         if (!this.meshes.has(key)) this.meshes.set(key, this.bind(make()));
-        return this.meshes.get(key);
+        return this.meshes.get(key)!;
     }
     resize() {
         const g = this.gl,
@@ -870,7 +956,7 @@ class Renderer {
             g.bindFramebuffer(g.FRAMEBUFFER, null);
         }
     }
-    common(prog) {
+    common(prog: Program): void {
         let g = this.gl;
         g.useProgram(prog.program);
         g.uniform3fv(prog.eye, this.eye);
@@ -881,7 +967,7 @@ class Renderer {
         g.uniform1i(prog.noiseMap, 0);
         g.uniform1f(prog.time, this.time);
     }
-    draw(mesh, x = 0, y = 0, z = 0, a = 0, b = 0, c = 0, size = 1) {
+    draw(mesh: Mesh, x = 0, y = 0, z = 0, a = 0, b = 0, c = 0, size = 1): void {
         let g = this.gl,
             u = this.main;
         g.uniform3f(u.offset, x, y, z);
@@ -890,13 +976,13 @@ class Renderer {
         g.bindVertexArray(mesh.v);
         g.drawArrays(g.TRIANGLES, 0, mesh.count);
     }
-    shipModel(color, simple = false) {
+    shipModel(color: number, simple = false): Mesh {
         return this.asset(color + (simple ? "ai" : "me"), () => skimmer(color, simple));
     }
-    displayShip(color, angle, t) {
+    displayShip(color: number, angle: number, t: number): void {
         this.resize();
         let g = this.gl;
-        this.course = tracks[0];
+        this.course = hangarCourse;
         this.time = t;
         this.eye = [0, 3.4, -8.6];
         this.s = 0;
@@ -912,7 +998,7 @@ class Renderer {
         g.uniform1f(this.main.reflection, 1);
         this.draw(this.shipModel(color), 0, 0, 0, angle, 0.035, sin(t) * 0.035);
     }
-    prepare(c, z) {
+    prepare(c: Course, z: number): void {
         if (this.course !== c) {
             for (let q of this.chunks.values()) this.release(q);
             this.chunks.clear();
@@ -928,7 +1014,7 @@ class Renderer {
             if (!this.chunks.has(base + k))
                 this.chunks.set(base + k, this.bind(chunkGeometry(c, base + k)));
     }
-    world(mirror) {
+    world(mirror: boolean): void {
         const gl = this.gl,
             r = this.race,
             b = r.ship,
@@ -939,9 +1025,9 @@ class Renderer {
         gl.enable(gl.DEPTH_TEST);
         for (const [key, mesh] of this.chunks)
             if (key < b.z + (mirror ? 210 : 490)) this.draw(mesh);
-        let place = (o, m, y = 0) =>
+        let place = (o: { x: number; z: number }, m: Mesh, y = 0) =>
             this.draw(m, c.center(o.z) + o.x, y, o.z, Math.atan(c.slope(o.z)) * 0.72);
-        let visible = (o) => o.z > b.z - 14 && o.z < b.z + (mirror ? 140 : 390);
+        let visible = (o: { z: number }) => o.z > b.z - 14 && o.z < b.z + (mirror ? 140 : 390);
         for (let o of c.hoops)
             if (visible(o))
                 place(
@@ -975,7 +1061,13 @@ class Renderer {
         }
         gl.bindVertexArray(null);
     }
-    project(x, y, z, w, h) {
+    project(
+        x: number,
+        y: number,
+        z: number,
+        w: number,
+        h: number,
+    ): [number, number, number, number] | null {
         x -= this.eye[0];
         z -= this.eye[2];
         y -= this.eye[1];
@@ -989,7 +1081,7 @@ class Renderer {
             d,
         ];
     }
-    render(r, t, staging, steady) {
+    render(r: Race, t: number, staging: number, steady: boolean): void {
         this.resize();
         this.loadSky();
         this.race = r;
