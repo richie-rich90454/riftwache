@@ -1,0 +1,18 @@
+name: Documentation improvement
+description: Report missing, unclear, or incorrect project documentation.
+title: "[Docs]: "
+body:
+    - type: input
+      id: location
+      attributes:
+          label: Page or file
+          description: Link to the page or name the file and section.
+      validations:
+          required: true
+    - type: textarea
+      id: issue
+      attributes:
+          label: What should change?
+          description: Explain what is missing or incorrect and what a reader needs instead.
+      validations:
+          required: true
