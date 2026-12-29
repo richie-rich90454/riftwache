@@ -46,9 +46,9 @@ npm run build
 npm run format:check
 ```
 
-The production build uses `vite-plugin-singlefile`: JavaScript and CSS are inlined in `dist/index.html`; SVG files and the public search/social assets remain separate. The Vite base is `./`, so the page's relative resources work at the GitHub Pages project path.
+The production build uses `vite-plugin-singlefile` and embeds the JavaScript, CSS, and game artwork—including the source SVG files—inside `dist/index.html`. The three files in `public/` remain separate because GitHub Pages serves them at crawler and social-preview URLs. The Vite base stays `./`, so the bundled game works at the GitHub Pages project path.
 
-`npm run pack` writes `Riftwache.html` in the repository root and copies the external SVG files beside it. Keep those SVGs with the HTML when moving the packed game.
+`npm run pack` writes a standalone `Riftwache.html` in the repository root. The game does not need companion SVG or image files to run.
 
 ## Project structure
 
@@ -64,7 +64,6 @@ The production build uses `vite-plugin-singlefile`: JavaScript and CSS are inlin
 ## Contributing and support
 
 See [CONTRIBUTING.md](CONTRIBUTING.md), [SUPPORT.md](SUPPORT.md), and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Use the repository issue forms for bugs, feature ideas, documentation, or questions. Report security concerns using the private path described in [SECURITY.md](SECURITY.md); do not post vulnerability details publicly.
-
 
 ## License
 
