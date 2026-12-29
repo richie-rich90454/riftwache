@@ -10,6 +10,7 @@
         "dev": "vite",
         "build": "vite build",
         "preview": "vite preview",
+        "lint": "tsx scripts/check-style.ts",
         "typecheck": "tsc --noEmit",
         "format": "oxfmt .",
         "format:check": "oxfmt --check .",
