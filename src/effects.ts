@@ -1,381 +1,724 @@
-import { names } from "./race.ts";
+import { rivalNames } from "./race.ts";
 import type { Race, Ship } from "./race.ts";
-import { spraySeed } from "./graphics.ts";
-import { Lite } from "./lite.ts";
-import type { RenderItem, Renderer } from "./graphics.ts";
-import { abs, clamp, cos, max, min, mix, PI, round, sin, TAU } from "./math.ts";
+import { sprayParticleSeeds } from "./graphics.ts";
+import { SoftwareRenderer } from "./software-renderer.ts";
+import type { SceneRenderOperation, WebGLRenderer } from "./graphics.ts";
+import {
+    absoluteValue,
+    clampToRange,
+    cosine,
+    maximum,
+    minimum,
+    interpolateLinearly,
+    PI_RADIANS,
+    roundToNearestInteger,
+    sine,
+    FULL_TURN_RADIANS,
+} from "./math.ts";
 
-const fxCV = document.getElementById("spray") as HTMLCanvasElement,
-    ctx = fxCV.getContext("2d")!;
-let vw = 0,
-    vh = 0;
-function sizeFx() {
-    const d = min(devicePixelRatio, 1.6);
-    if (vw !== innerWidth || vh !== innerHeight) {
-        vw = innerWidth;
-        vh = innerHeight;
-        fxCV.width = round(vw * d);
-        fxCV.height = round(vh * d);
-        ctx.setTransform(d, 0, 0, d, 0, 0);
-    }
-    ctx.clearRect(0, 0, vw, vh);
+type ProjectedPoint = [
+    screenPositionX: number,
+    screenPositionY: number,
+    pixelScale: number,
+    distance: number,
+];
+
+interface AudioVoice {
+    oscillator: OscillatorNode;
+    frequencyMultiplier: number;
 }
-function glow(x: number, y: number, rad: number, alpha: number, channels = "77,235,255"): void {
-    let a = ctx.createRadialGradient(x, y, 0, x, y, rad);
-    a.addColorStop(0, "rgba(" + channels + "," + alpha + ")");
-    a.addColorStop(0.32, "rgba(" + channels + "," + alpha * 0.52 + ")");
-    a.addColorStop(1, "rgba(" + channels + ",0)");
-    ctx.fillStyle = a;
-    ctx.fillRect(x - rad, y - rad, 2 * rad, 2 * rad);
+
+const effectsCanvasElement = document.getElementById("spray");
+if (!(effectsCanvasElement instanceof HTMLCanvasElement)) {
+    throw new Error("The spray canvas is missing from the document.");
 }
-function sparks(t: number): void {
-    sizeFx();
-    const w = vw,
-        h = vh;
-    if (w < h) return;
-    ctx.globalCompositeOperation = "lighter";
-    for (let j = 0; j < 126; j++) {
-        let [s, r, p, k, o] = spraySeed[j],
-            u = (t * (0.18 + 0.22 * o) + r) % 1;
-        let x = w * (0.49 - 0.31 * u + p * 0.18),
-            y = h * (0.65 + 0.02 * p - 0.17 * u + 0.24 * u * u + s * k * 0.17);
-        ctx.fillStyle = "rgba(168,222,246," + sin(PI * u) * 0.6 * k + ")";
-        ctx.beginPath();
-        ctx.arc(x, y, k * 1.45, 0, TAU);
-        ctx.fill();
+
+const effectsCanvas = effectsCanvasElement;
+function getEffectsContext(canvas: HTMLCanvasElement): CanvasRenderingContext2D {
+    const renderingContext = canvas.getContext("2d");
+    if (!renderingContext) {
+        throw new Error("The browser could not create a 2D context for the spray canvas.");
     }
-    ctx.globalCompositeOperation = "source-over";
+
+    return renderingContext;
 }
-function projected(render: Renderer | Lite, x: number, y: number, z: number) {
-    return render instanceof Lite ? render.project(x, y, z) : render.project(x, y, z, vw, vh);
+const effectsContext = getEffectsContext(effectsCanvas);
+
+let viewportWidth = 0;
+let viewportHeight = 0;
+
+function resizeEffectsCanvas(): void {
+    const pixelRatio = minimum(devicePixelRatio, 1.6);
+    const nextViewportWidth = innerWidth;
+    const nextViewportHeight = innerHeight;
+
+    if (viewportWidth !== nextViewportWidth || viewportHeight !== nextViewportHeight) {
+        viewportWidth = nextViewportWidth;
+        viewportHeight = nextViewportHeight;
+        effectsCanvas.width = roundToNearestInteger(viewportWidth * pixelRatio);
+        effectsCanvas.height = roundToNearestInteger(viewportHeight * pixelRatio);
+        effectsContext.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+    }
+
+    effectsContext.clearRect(0, 0, viewportWidth, viewportHeight);
 }
-function label(x: number, y: number, name: string, ghost: boolean): void {
-    let size = clamp(vw / 130, 10, 15);
-    ctx.font = "800 italic " + size + "px Arial";
-    ctx.textAlign = "center";
-    ctx.fillStyle = "rgba(0,21,41,.58)";
-    let width = ctx.measureText(name).width;
-    ctx.fillRect(x - width * 0.5 - 7, y - size * 1.1, width + 14, size * 1.43);
-    ctx.fillStyle = ghost ? "#6cffff" : "#fff";
-    ctx.fillText(name, x, y);
-    ctx.beginPath();
-    ctx.moveTo(x - 4, y + 7);
-    ctx.lineTo(x + 4, y + 7);
-    ctx.lineTo(x, y + 11);
-    ctx.fill();
+
+function drawGlow(
+    screenPositionX: number,
+    screenPositionY: number,
+    radius: number,
+    opacity: number,
+    colorChannels = "77,235,255",
+): void {
+    const glowGradient = effectsContext.createRadialGradient(
+        screenPositionX,
+        screenPositionY,
+        0,
+        screenPositionX,
+        screenPositionY,
+        radius,
+    );
+    glowGradient.addColorStop(0, "rgba(" + colorChannels + "," + opacity + ")");
+    glowGradient.addColorStop(0.32, "rgba(" + colorChannels + "," + opacity * 0.52 + ")");
+    glowGradient.addColorStop(1, "rgba(" + colorChannels + ",0)");
+    effectsContext.fillStyle = glowGradient;
+    effectsContext.fillRect(
+        screenPositionX - radius,
+        screenPositionY - radius,
+        2 * radius,
+        2 * radius,
+    );
 }
-function plumes(renderer: Renderer | Lite, body: RenderItem, t: number, active: boolean): void {
-    let { x, y, z, yaw, roll, size, o } = body;
-    const b = renderer.race.ship,
-        isMe = o === b,
-        ghost = o.i === 6;
-    let pos = projected(renderer, x, y, z);
-    if (!pos || (!isMe && pos[3] < 7) || pos[3] > 104) return;
-    let strength = clamp(o.v / 43);
-    const sx = sin(yaw),
-        cx = cos(yaw);
-    function map(dx: number, dy: number, dz: number) {
-        let u = dx * size * cos(roll) - (dy - dz * sin(o.tilt)) * size * sin(roll);
-        let v = dx * size * sin(roll) + (dy - dz * sin(o.tilt)) * size * cos(roll);
-        let w = (dz * cos(o.tilt) + dy * sin(o.tilt)) * size;
-        return projected(renderer, x + cx * u + sx * w, y + v, z - sx * u + cx * w);
-    }
-    if (!isMe && pos[3] < 62 && pos[3] > 12) {
-        let top = map(0, 1.6, 0);
-        if (top) label(top[0], top[1] - 12, ghost ? "BEST" : names[o.i], ghost);
-    }
-    if (ghost) return;
-    ctx.save();
-    ctx.globalCompositeOperation = "lighter";
-    for (let s of [-1, 1]) {
-        let noz = map(s * 0.86, 0.04, -2.43);
-        if (!noz) continue;
-        let [px, py, R] = noz;
-        R *= size;
-        let boost = o.burst > 0;
-        let power = boost ? 1.39 : 1;
-        let len = min(pos[3] * 0.56, 2.48 + (boost ? 9 : 4.17) * strength);
-        let away = map(s * 0.86, 0.05, -2.43 - len);
-        if (!away) continue;
-        let [ex, ey] = away;
-        let u = 0.98 + 0.17 * sin(t * 80 + o.i);
-        let halo = ctx.createLinearGradient(px, py, ex, ey);
-        let col = boost ? "66,181,255" : "35,155,255";
-        halo.addColorStop(0, "rgba(" + col + ",.84)");
-        halo.addColorStop(0.48, "rgba(16,123,255,.44)");
-        halo.addColorStop(1, "rgba(33,99,255,0)");
-        ctx.fillStyle = halo;
-        ctx.beginPath();
-        ctx.moveTo(px - R * 0.35, py);
-        ctx.lineTo(px + R * 0.35, py);
-        ctx.lineTo(ex + R * power, ey + 2);
-        ctx.lineTo(ex - R * power, ey + 2);
-        ctx.fill();
-        glow(px, py, R * (0.98 + strength * 0.4) * power * u, 0.7, "13,108,255");
-        glow(px, py, R * 0.66, 0.64);
-        if (!isMe && pos[3] < 13) continue;
-        ctx.lineCap = "round";
-        ctx.lineWidth = max(1, R * 0.05);
-        for (let j = 0; j < (isMe ? 16 : 4); j++) {
-            let [side, r, p, k, speed] = spraySeed[j + 8];
-            let v = (t * (3.5 + speed * 2) + r) % 1;
-            let org = map(s * 0.86 + side * k * 0.31, 0.04, -2.42 - len * 0.64 * v);
-            if (org) {
-                ctx.beginPath();
-                ctx.moveTo(org[0], org[1]);
-                ctx.lineTo(mix(org[0], ex, 0.22), mix(org[1], ey, 0.22));
-                ctx.strokeStyle = "rgba(79,226,255," + (1 - v) * 0.31 + ")";
-                ctx.stroke();
-            }
-        }
-    }
-    if (o.y < 1 && strength > 0.04) {
-        let count = isMe ? 270 : 45;
-        let fall = 1 - clamp(o.y);
-        for (let j = 0; j < count; j++) {
-            let [s, r, h, k, speed] = spraySeed[j];
-            let u = (t * (1.65 + speed * 1.9) + r) % 1;
-            let distance = (isMe ? 7 : 10) * u;
-            let off = 1.36 + u * (2.4 + h * 4.95);
-            let v0 = 4 * u * (1 - u);
-            let trail = projected(
-                renderer,
-                x + cx * s * off - sx * distance,
-                0.06 + v0 * k * k * 2.25 * strength,
-                z - cx * distance - sx * s * off - 1.5,
-            );
-            if (!trail || trail[3] < 1 || trail[1] > vh + 4) continue;
-            const scale = clamp(trail[2] * 0.014, 0.55, 3.35);
-            ctx.fillStyle =
-                "rgba(190,236,255," + (0.19 + 0.67 * h) * fall * strength * (1 - u * 0.67) + ")";
-            ctx.beginPath();
-            ctx.ellipse(trail[0], trail[1], scale * (0.65 + speed), scale * 0.64, s * 0.45, 0, TAU);
-            ctx.fill();
-        }
-    }
-    ctx.restore();
-}
-function effects(renderer: Renderer | Lite, r: Race, t: number, steady: boolean): void {
-    sizeFx();
-    for (let craft of renderer.renderShips) plumes(renderer, craft, t, true);
-    let g = r.course.hoops[r.target],
-        b = r.ship;
-    if (g) {
-        let pt = projected(renderer, g.x + r.course.center(g.z), g.h + 6.85, g.z);
-        if (pt && pt[3] > 14 && pt[3] < 180) {
-            let x = pt[0],
-                y = pt[1] - 4,
-                sc = clamp(95 / pt[3], 0.68, 1.35);
-            if (x > 0 && x < vw) {
-                ctx.save();
-                ctx.translate(x, y);
-                ctx.scale(sc, sc);
-                ctx.shadowColor = "#042c41";
-                ctx.shadowBlur = 5;
-                ctx.fillStyle = g.air ? "#ffe32d" : "#66ffff";
-                ctx.strokeStyle = "#032b47";
-                ctx.lineWidth = 1.65;
-                ctx.beginPath();
-                ctx.moveTo(-11, -15);
-                ctx.lineTo(0, -10);
-                ctx.lineTo(11, -15);
-                ctx.lineTo(0, 0);
-                ctx.closePath();
-                ctx.fill();
-                ctx.stroke();
-                ctx.restore();
-            }
-        }
-    }
-    if (r.endless && !steady) {
-        let k = max(r.warp / 0.87, clamp(1 - (r.distanceLeft - 75) / 43));
-        if (k > 0) {
-            ctx.fillStyle = "rgba(143,251,255," + k + ")";
-            ctx.fillRect(0, 0, vw, vh);
-        }
-    }
-    if (steady) return;
-    let fast = b.burst > 0;
-    if (b.v > 32)
-        for (let i = 0; i < (fast ? 73 : 24); i++) {
-            let [s, r0, k, h, speed] = spraySeed[i],
-                u = (r0 + t * (0.94 + speed * 0.8)) % 1;
-            let p = 0.29 + 0.28 * u,
-                py = (k - 0.45) * 1.1;
-            ctx.beginPath();
-            ctx.moveTo(vw * (0.5 + s * p), vh * (0.43 + py * p * 2));
-            let e = p + (fast ? 0.17 : 0.069) * h;
-            ctx.lineTo(vw * (0.5 + s * e), vh * (0.43 + py * e * 2));
-            ctx.lineWidth = 0.35 + h * 1.3;
-            ctx.strokeStyle = "rgba(234,253,255," + u * (fast ? 0.49 : 0.22) + ")";
-            ctx.stroke();
-        }
-    let f = max(r.flash, r.shake, fast ? 0.45 : 0);
-    if (f > 0.025) {
-        let v = ctx.createRadialGradient(
-            vw * 0.5,
-            vh * 0.52,
-            vh * 0.19,
-            vw * 0.5,
-            vh * 0.52,
-            Math.hypot(vw, vh) * 0.54,
+
+function drawSpeedParticles(elapsedSeconds: number): void {
+    resizeEffectsCanvas();
+    if (viewportWidth < viewportHeight) return;
+
+    effectsContext.globalCompositeOperation = "lighter";
+    for (let particleIndex = 0; particleIndex < 126; particleIndex++) {
+        const [sideDirection, phase, lateralOffset, particleScale, speedMultiplier] =
+            sprayParticleSeeds[particleIndex];
+        const progress = (elapsedSeconds * (0.18 + 0.22 * speedMultiplier) + phase) % 1;
+        const screenPositionX = viewportWidth * (0.49 - 0.31 * progress + lateralOffset * 0.18);
+        const screenPositionY =
+            viewportHeight *
+            (0.65 +
+                0.02 * lateralOffset -
+                0.17 * progress +
+                0.24 * progress * progress +
+                sideDirection * particleScale * 0.17);
+
+        effectsContext.fillStyle =
+            "rgba(168,222,246," + sine(PI_RADIANS * progress) * 0.6 * particleScale + ")";
+        effectsContext.beginPath();
+        effectsContext.arc(
+            screenPositionX,
+            screenPositionY,
+            particleScale * 1.45,
+            0,
+            FULL_TURN_RADIANS,
         );
-        v.addColorStop(0, "transparent");
-        v.addColorStop(1, "rgba(" + (r.impact > 0 ? "255,45,9," : "2,225,255,") + f * 0.62 + ")");
-        ctx.fillStyle = v;
-        ctx.fillRect(0, 0, vw, vh);
+        effectsContext.fill();
+    }
+    effectsContext.globalCompositeOperation = "source-over";
+}
+
+function projectWorldPosition(
+    renderer: WebGLRenderer | SoftwareRenderer,
+    worldPositionX: number,
+    worldPositionY: number,
+    worldPositionZ: number,
+): ProjectedPoint | null {
+    if (renderer instanceof SoftwareRenderer) {
+        return renderer.projectToScreen(worldPositionX, worldPositionY, worldPositionZ);
+    }
+
+    return renderer.projectToScreen(
+        worldPositionX,
+        worldPositionY,
+        worldPositionZ,
+        viewportWidth,
+        viewportHeight,
+    );
+}
+
+function drawShipNameLabel(
+    screenPositionX: number,
+    screenPositionY: number,
+    displayName: string,
+    isGhostShip: boolean,
+): void {
+    const fontSize = clampToRange(viewportWidth / 130, 10, 15);
+    effectsContext.font = "800 italic " + fontSize + "px Arial";
+    effectsContext.textAlign = "center";
+    effectsContext.fillStyle = "rgba(0,21,41,.58)";
+    const labelWidth = effectsContext.measureText(displayName).width;
+    effectsContext.fillRect(
+        screenPositionX - labelWidth * 0.5 - 7,
+        screenPositionY - fontSize * 1.1,
+        labelWidth + 14,
+        fontSize * 1.43,
+    );
+    effectsContext.fillStyle = isGhostShip ? "#6cffff" : "#fff";
+    effectsContext.fillText(displayName, screenPositionX, screenPositionY);
+    effectsContext.beginPath();
+    effectsContext.moveTo(screenPositionX - 4, screenPositionY + 7);
+    effectsContext.lineTo(screenPositionX + 4, screenPositionY + 7);
+    effectsContext.lineTo(screenPositionX, screenPositionY + 11);
+    effectsContext.fill();
+}
+
+function drawShipEnginePlumes(
+    renderer: WebGLRenderer | SoftwareRenderer,
+    race: Race,
+    renderItem: SceneRenderOperation,
+    elapsedSeconds: number,
+): void {
+    const ship = renderItem.ship;
+    const worldPositionX = renderItem.worldPositionX;
+    const worldPositionY = renderItem.worldPositionY;
+    const worldPositionZ = renderItem.worldPositionZ;
+    const yawAngleRadians = renderItem.yawAngleRadians;
+    const rollAngleRadians = renderItem.rollAngleRadians;
+    const modelScale = renderItem.modelScale;
+    const playerShip = race.ship;
+    const isPlayerShip = ship === playerShip;
+    const isGhostShip = ship.rivalIndex === 6;
+    const projectedShipPosition = projectWorldPosition(
+        renderer,
+        worldPositionX,
+        worldPositionY,
+        worldPositionZ,
+    );
+
+    if (
+        !projectedShipPosition ||
+        (!isPlayerShip && projectedShipPosition[3] < 7) ||
+        projectedShipPosition[3] > 104
+    ) {
+        return;
+    }
+
+    const engineStrength = clampToRange(ship.forwardSpeed / 43);
+    const sineOfYaw = sine(yawAngleRadians);
+    const cosineOfYaw = cosine(yawAngleRadians);
+
+    function projectShipLocalOffset(
+        localPositionX: number,
+        localPositionY: number,
+        localPositionZ: number,
+    ): ProjectedPoint | null {
+        const localRotatedX =
+            localPositionX * modelScale * cosine(rollAngleRadians) -
+            (localPositionY - localPositionZ * sine(ship.pitchAngleRadians)) *
+                modelScale *
+                sine(rollAngleRadians);
+        const localRotatedY =
+            localPositionX * modelScale * sine(rollAngleRadians) +
+            (localPositionY - localPositionZ * sine(ship.pitchAngleRadians)) *
+                modelScale *
+                cosine(rollAngleRadians);
+        const localRotatedZ =
+            (localPositionZ * cosine(ship.pitchAngleRadians) +
+                localPositionY * sine(ship.pitchAngleRadians)) *
+            modelScale;
+
+        return projectWorldPosition(
+            renderer,
+            worldPositionX + cosineOfYaw * localRotatedX + sineOfYaw * localRotatedZ,
+            worldPositionY + localRotatedY,
+            worldPositionZ - sineOfYaw * localRotatedX + cosineOfYaw * localRotatedZ,
+        );
+    }
+
+    if (!isPlayerShip && projectedShipPosition[3] < 62 && projectedShipPosition[3] > 12) {
+        const labelAnchor = projectShipLocalOffset(0, 1.6, 0);
+        if (labelAnchor) {
+            const displayName = isGhostShip ? "BEST" : rivalNames[ship.rivalIndex];
+            drawShipNameLabel(labelAnchor[0], labelAnchor[1] - 12, displayName, isGhostShip);
+        }
+    }
+
+    if (isGhostShip) return;
+
+    effectsContext.save();
+    effectsContext.globalCompositeOperation = "lighter";
+    for (const nozzleSide of [-1, 1]) {
+        const nozzlePosition = projectShipLocalOffset(nozzleSide * 0.86, 0.04, -2.43);
+        if (!nozzlePosition) continue;
+
+        const nozzleScreenX = nozzlePosition[0];
+        const nozzleScreenY = nozzlePosition[1];
+        const nozzleRadius = nozzlePosition[2] * modelScale;
+        const isBoosting = ship.boostDuration > 0;
+        const plumeWidthMultiplier = isBoosting ? 1.39 : 1;
+        const plumeLength = minimum(
+            projectedShipPosition[3] * 0.56,
+            2.48 + (isBoosting ? 9 : 4.17) * engineStrength,
+        );
+        const plumeEndPosition = projectShipLocalOffset(
+            nozzleSide * 0.86,
+            0.05,
+            -2.43 - plumeLength,
+        );
+        if (!plumeEndPosition) continue;
+
+        const plumeEndScreenX = plumeEndPosition[0];
+        const plumeEndScreenY = plumeEndPosition[1];
+        const flickerMultiplier = 0.98 + 0.17 * sine(elapsedSeconds * 80 + ship.rivalIndex);
+        const plumeGradient = effectsContext.createLinearGradient(
+            nozzleScreenX,
+            nozzleScreenY,
+            plumeEndScreenX,
+            plumeEndScreenY,
+        );
+        const plumeColorChannels = isBoosting ? "66,181,255" : "35,155,255";
+
+        plumeGradient.addColorStop(0, "rgba(" + plumeColorChannels + ",.84)");
+        plumeGradient.addColorStop(0.48, "rgba(16,123,255,.44)");
+        plumeGradient.addColorStop(1, "rgba(33,99,255,0)");
+        effectsContext.fillStyle = plumeGradient;
+        effectsContext.beginPath();
+        effectsContext.moveTo(nozzleScreenX - nozzleRadius * 0.35, nozzleScreenY);
+        effectsContext.lineTo(nozzleScreenX + nozzleRadius * 0.35, nozzleScreenY);
+        effectsContext.lineTo(
+            plumeEndScreenX + nozzleRadius * plumeWidthMultiplier,
+            plumeEndScreenY + 2,
+        );
+        effectsContext.lineTo(
+            plumeEndScreenX - nozzleRadius * plumeWidthMultiplier,
+            plumeEndScreenY + 2,
+        );
+        effectsContext.fill();
+
+        drawGlow(
+            nozzleScreenX,
+            nozzleScreenY,
+            nozzleRadius * (0.98 + engineStrength * 0.4) * plumeWidthMultiplier * flickerMultiplier,
+            0.7,
+            "13,108,255",
+        );
+        drawGlow(nozzleScreenX, nozzleScreenY, nozzleRadius * 0.66, 0.64);
+        if (!isPlayerShip && projectedShipPosition[3] < 13) continue;
+
+        effectsContext.lineCap = "round";
+        effectsContext.lineWidth = maximum(1, nozzleRadius * 0.05);
+        const particleCount = isPlayerShip ? 16 : 4;
+        for (let particleIndex = 0; particleIndex < particleCount; particleIndex++) {
+            const [particleSide, particlePhase, , particleScale, particleSpeed] =
+                sprayParticleSeeds[particleIndex + 8];
+            const particleProgress =
+                (elapsedSeconds * (3.5 + particleSpeed * 2) + particlePhase) % 1;
+            const particleOrigin = projectShipLocalOffset(
+                nozzleSide * 0.86 + particleSide * particleScale * 0.31,
+                0.04,
+                -2.42 - plumeLength * 0.64 * particleProgress,
+            );
+
+            if (!particleOrigin) continue;
+            effectsContext.beginPath();
+            effectsContext.moveTo(particleOrigin[0], particleOrigin[1]);
+            effectsContext.lineTo(
+                interpolateLinearly(particleOrigin[0], plumeEndScreenX, 0.22),
+                interpolateLinearly(particleOrigin[1], plumeEndScreenY, 0.22),
+            );
+            effectsContext.strokeStyle = "rgba(79,226,255," + (1 - particleProgress) * 0.31 + ")";
+            effectsContext.stroke();
+        }
+    }
+
+    if (ship.verticalPosition < 1 && engineStrength > 0.04) {
+        const sprayParticleCount = isPlayerShip ? 270 : 45;
+        const splashFade = 1 - clampToRange(ship.verticalPosition);
+        for (let particleIndex = 0; particleIndex < sprayParticleCount; particleIndex++) {
+            const [sideDirection, phase, verticalOffset, particleScale, speedMultiplier] =
+                sprayParticleSeeds[particleIndex];
+            const particleProgress = (elapsedSeconds * (1.65 + speedMultiplier * 1.9) + phase) % 1;
+            const trailingDistance = (isPlayerShip ? 7 : 10) * particleProgress;
+            const lateralOffset = 1.36 + particleProgress * (2.4 + verticalOffset * 4.95);
+            const splashArc = 4 * particleProgress * (1 - particleProgress);
+            const projectedSprayPosition = projectWorldPosition(
+                renderer,
+                worldPositionX +
+                    cosineOfYaw * sideDirection * lateralOffset -
+                    sineOfYaw * trailingDistance,
+                0.06 + splashArc * particleScale * particleScale * 2.25 * engineStrength,
+                worldPositionZ -
+                    cosineOfYaw * trailingDistance -
+                    sineOfYaw * sideDirection * lateralOffset -
+                    1.5,
+            );
+
+            if (
+                !projectedSprayPosition ||
+                projectedSprayPosition[3] < 1 ||
+                projectedSprayPosition[1] > viewportHeight + 4
+            ) {
+                continue;
+            }
+
+            const sprayParticleScale = clampToRange(projectedSprayPosition[2] * 0.014, 0.55, 3.35);
+            effectsContext.fillStyle =
+                "rgba(190,236,255," +
+                (0.19 + 0.67 * verticalOffset) *
+                    splashFade *
+                    engineStrength *
+                    (1 - particleProgress * 0.67) +
+                ")";
+            effectsContext.beginPath();
+            effectsContext.ellipse(
+                projectedSprayPosition[0],
+                projectedSprayPosition[1],
+                sprayParticleScale * (0.65 + speedMultiplier),
+                sprayParticleScale * 0.64,
+                sideDirection * 0.45,
+                0,
+                FULL_TURN_RADIANS,
+            );
+            effectsContext.fill();
+        }
+    }
+    effectsContext.restore();
+}
+
+function drawGameEffects(
+    renderer: WebGLRenderer | SoftwareRenderer,
+    race: Race,
+    elapsedSeconds: number,
+    isSteadyCamera: boolean,
+): void {
+    resizeEffectsCanvas();
+    for (const renderItem of renderer.sceneRenderOperations) {
+        drawShipEnginePlumes(renderer, race, renderItem, elapsedSeconds);
+    }
+
+    const targetGate = race.course.gates[race.nextGateIndex];
+    const playerShip = race.ship;
+    if (targetGate) {
+        const projectedGatePosition = projectWorldPosition(
+            renderer,
+            targetGate.lateralPosition +
+                race.course.centerlineOffsetAtDistance(targetGate.distanceAlongCourse),
+            targetGate.centerHeight + 6.85,
+            targetGate.distanceAlongCourse,
+        );
+        if (
+            projectedGatePosition &&
+            projectedGatePosition[3] > 14 &&
+            projectedGatePosition[3] < 180
+        ) {
+            const screenPositionX = projectedGatePosition[0];
+            const screenPositionY = projectedGatePosition[1] - 4;
+            const gateScale = clampToRange(95 / projectedGatePosition[3], 0.68, 1.35);
+
+            if (screenPositionX > 0 && screenPositionX < viewportWidth) {
+                effectsContext.save();
+                effectsContext.translate(screenPositionX, screenPositionY);
+                effectsContext.scale(gateScale, gateScale);
+                effectsContext.shadowColor = "#042c41";
+                effectsContext.shadowBlur = 5;
+                effectsContext.fillStyle = targetGate.isAerial ? "#ffe32d" : "#66ffff";
+                effectsContext.strokeStyle = "#032b47";
+                effectsContext.lineWidth = 1.65;
+                effectsContext.beginPath();
+                effectsContext.moveTo(-11, -15);
+                effectsContext.lineTo(0, -10);
+                effectsContext.lineTo(11, -15);
+                effectsContext.lineTo(0, 0);
+                effectsContext.closePath();
+                effectsContext.fill();
+                effectsContext.stroke();
+                effectsContext.restore();
+            }
+        }
+    }
+
+    if (race.isEndlessRun && !isSteadyCamera) {
+        const warpOpacity = maximum(
+            race.warpDuration / 0.87,
+            clampToRange(1 - (race.distanceRemaining - 75) / 43),
+        );
+        if (warpOpacity > 0) {
+            effectsContext.fillStyle = "rgba(143,251,255," + warpOpacity + ")";
+            effectsContext.fillRect(0, 0, viewportWidth, viewportHeight);
+        }
+    }
+    if (isSteadyCamera) return;
+
+    const isBoosting = playerShip.boostDuration > 0;
+    if (playerShip.forwardSpeed > 32) {
+        const speedParticleCount = isBoosting ? 73 : 24;
+        for (let particleIndex = 0; particleIndex < speedParticleCount; particleIndex++) {
+            const [, phase, lateralOffset, verticalOffset, speedMultiplier] =
+                sprayParticleSeeds[particleIndex];
+            const particleProgress = (phase + elapsedSeconds * (0.94 + speedMultiplier * 0.8)) % 1;
+            const nearCenterOffset = 0.29 + 0.28 * particleProgress;
+            const verticalOffsetFromCenter = (verticalOffset - 0.45) * 1.1;
+            const farCenterOffset = nearCenterOffset + (isBoosting ? 0.17 : 0.069) * verticalOffset;
+
+            effectsContext.beginPath();
+            effectsContext.moveTo(
+                viewportWidth * (0.5 + lateralOffset * nearCenterOffset),
+                viewportHeight * (0.43 + verticalOffsetFromCenter * nearCenterOffset * 2),
+            );
+            effectsContext.lineTo(
+                viewportWidth * (0.5 + lateralOffset * farCenterOffset),
+                viewportHeight * (0.43 + verticalOffsetFromCenter * farCenterOffset * 2),
+            );
+            effectsContext.lineWidth = 0.35 + verticalOffset * 1.3;
+            effectsContext.strokeStyle =
+                "rgba(234,253,255," + particleProgress * (isBoosting ? 0.49 : 0.22) + ")";
+            effectsContext.stroke();
+        }
+    }
+
+    const screenFlashOpacity = maximum(race.flashDuration, race.screenShake, isBoosting ? 0.45 : 0);
+    if (screenFlashOpacity > 0.025) {
+        const flashGradient = effectsContext.createRadialGradient(
+            viewportWidth * 0.5,
+            viewportHeight * 0.52,
+            viewportHeight * 0.19,
+            viewportWidth * 0.5,
+            viewportHeight * 0.52,
+            Math.hypot(viewportWidth, viewportHeight) * 0.54,
+        );
+        flashGradient.addColorStop(0, "transparent");
+        const flashColorChannels = race.impactDuration > 0 ? "255,45,9," : "2,225,255,";
+        flashGradient.addColorStop(
+            1,
+            "rgba(" + flashColorChannels + screenFlashOpacity * 0.62 + ")",
+        );
+        effectsContext.fillStyle = flashGradient;
+        effectsContext.fillRect(0, 0, viewportWidth, viewportHeight);
     }
 }
-// Engines and surf use filtered noise plus speed-dependent turbine harmonics.
-class Sound {
+
+// The engine layer combines filtered noise with speed-dependent turbine harmonics.
+class AudioManager {
     enabled: boolean;
-    ac: AudioContext | null = null;
-    master!: GainNode;
-    engine!: GainNode;
-    buf!: AudioBuffer;
-    filter!: BiquadFilterNode;
-    wash!: GainNode;
-    voices: [OscillatorNode, number][] = [];
+    audioContext: AudioContext | null = null;
+    masterGain!: GainNode;
+    engineGain!: GainNode;
+    noiseBuffer!: AudioBuffer;
+    waterFilter!: BiquadFilterNode;
+    waterGain!: GainNode;
+    voices: AudioVoice[] = [];
 
     constructor(enabled: boolean) {
         this.enabled = enabled;
-        this.ac = null;
     }
-    wake() {
+
+    resumeAudioContext(): void {
         if (!this.enabled) return;
+
         try {
-            if (!this.ac) {
+            if (!this.audioContext) {
                 const AudioContextConstructor =
                     window.AudioContext ||
                     (window as Window & { webkitAudioContext?: typeof AudioContext })
                         .webkitAudioContext;
-                if (!AudioContextConstructor) throw new Error("Web Audio is unavailable");
-                const ac = (this.ac = new AudioContextConstructor());
-                this.master = ac.createGain();
-                this.master.connect(ac.destination);
-                this.master.gain.value = 0.61;
-                this.engine = ac.createGain();
-                this.engine.connect(this.master);
-                this.engine.gain.value = 0;
-                this.voices = [0.501, 1, 1.02, 2.006].map((k, i) => {
-                    let osc = ac.createOscillator(),
-                        g = ac.createGain();
-                    g.gain.value = [0.16, 0.09, 0.076, 0.036][i];
-                    osc.type = i === 0 ? "triangle" : "sine";
-                    osc.frequency.value = 100;
-                    osc.connect(g).connect(this.engine);
-                    osc.start();
-                    return [osc, k];
-                });
-                let buf = (this.buf = ac.createBuffer(1, ac.sampleRate * 2, ac.sampleRate)),
-                    data = buf.getChannelData(0);
-                for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
-                let surf = ac.createBufferSource();
-                surf.buffer = buf;
-                surf.loop = true;
-                let filter = (this.filter = ac.createBiquadFilter());
-                filter.type = "lowpass";
-                filter.frequency.value = 930;
-                this.wash = ac.createGain();
-                this.wash.gain.value = 0.32;
-                surf.connect(filter).connect(this.wash).connect(this.engine);
-                surf.start();
+                if (!AudioContextConstructor) {
+                    throw new Error("Web Audio is unavailable");
+                }
+
+                const audioContext = (this.audioContext = new AudioContextConstructor());
+                this.masterGain = audioContext.createGain();
+                this.masterGain.connect(audioContext.destination);
+                this.masterGain.gain.value = 0.61;
+
+                this.engineGain = audioContext.createGain();
+                this.engineGain.connect(this.masterGain);
+                this.engineGain.gain.value = 0;
+
+                const voiceFrequencyMultipliers = [0.501, 1, 1.02, 2.006];
+                const voiceGainLevels = [0.16, 0.09, 0.076, 0.036];
+                for (
+                    let voiceIndex = 0;
+                    voiceIndex < voiceFrequencyMultipliers.length;
+                    voiceIndex++
+                ) {
+                    const oscillator = audioContext.createOscillator();
+                    const voiceGain = audioContext.createGain();
+                    voiceGain.gain.value = voiceGainLevels[voiceIndex];
+                    oscillator.type = voiceIndex === 0 ? "triangle" : "sine";
+                    oscillator.frequency.value = 100;
+                    oscillator.connect(voiceGain).connect(this.engineGain);
+                    oscillator.start();
+                    this.voices.push({
+                        oscillator,
+                        frequencyMultiplier: voiceFrequencyMultipliers[voiceIndex],
+                    });
+                }
+
+                this.noiseBuffer = audioContext.createBuffer(
+                    1,
+                    audioContext.sampleRate * 2,
+                    audioContext.sampleRate,
+                );
+                const noiseSamples = this.noiseBuffer.getChannelData(0);
+                for (let sampleIndex = 0; sampleIndex < noiseSamples.length; sampleIndex++) {
+                    noiseSamples[sampleIndex] = Math.random() * 2 - 1;
+                }
+
+                const waterNoiseSource = audioContext.createBufferSource();
+                waterNoiseSource.buffer = this.noiseBuffer;
+                waterNoiseSource.loop = true;
+                this.waterFilter = audioContext.createBiquadFilter();
+                this.waterFilter.type = "lowpass";
+                this.waterFilter.frequency.value = 930;
+                this.waterGain = audioContext.createGain();
+                this.waterGain.gain.value = 0.32;
+                waterNoiseSource
+                    .connect(this.waterFilter)
+                    .connect(this.waterGain)
+                    .connect(this.engineGain);
+                waterNoiseSource.start();
             }
-            if (this.ac.state === "suspended") this.ac.resume().catch(() => {});
-            this.master.gain.setTargetAtTime(0.61, this.ac.currentTime, 0.025);
-        } catch (e) {
+
+            if (this.audioContext.state === "suspended") {
+                void this.audioContext.resume().catch(ignoreAudioResumeFailure);
+            }
+            this.masterGain.gain.setTargetAtTime(0.61, this.audioContext.currentTime, 0.025);
+        } catch {
             this.enabled = false;
         }
     }
-    toggle() {
+
+    toggleAudioEnabled(): void {
         this.enabled = !this.enabled;
-        if (this.enabled) this.wake();
-        else if (this.ac) this.master.gain.setTargetAtTime(0, this.ac.currentTime, 0.02);
+        if (this.enabled) {
+            this.resumeAudioContext();
+        } else if (this.audioContext) {
+            this.masterGain.gain.setTargetAtTime(0, this.audioContext.currentTime, 0.02);
+        }
     }
-    engineSound(ship: Ship | null): void {
-        if (!this.ac) return;
-        let t = this.ac.currentTime;
-        this.engine.gain.setTargetAtTime(ship?.v > 0 ? 0.61 : ship ? 0.22 : 0, t, 0.06);
+
+    updateEngineSound(ship: Ship | null): void {
+        if (!this.audioContext) return;
+
+        const currentAudioTime = this.audioContext.currentTime;
+        const engineVolume = ship ? (ship.forwardSpeed > 0 ? 0.61 : 0.22) : 0;
+        this.engineGain.gain.setTargetAtTime(engineVolume, currentAudioTime, 0.06);
         if (!ship) return;
-        let f = 73 + ship.v * 2.32 + abs(ship.dx) * 0.29;
-        for (let [o, k] of this.voices) o.frequency.setTargetAtTime(f * k, t, 0.056);
-        this.filter.frequency.setTargetAtTime(400 + ship.v * 31, t, 0.05);
-        this.wash.gain.setTargetAtTime(ship.y > 0.1 ? 0.14 : 0.32, t, 0.14);
+
+        const engineFrequency =
+            73 + ship.forwardSpeed * 2.32 + absoluteValue(ship.lateralVelocity) * 0.29;
+        for (const voice of this.voices) {
+            voice.oscillator.frequency.setTargetAtTime(
+                engineFrequency * voice.frequencyMultiplier,
+                currentAudioTime,
+                0.056,
+            );
+        }
+        this.waterFilter.frequency.setTargetAtTime(
+            400 + ship.forwardSpeed * 31,
+            currentAudioTime,
+            0.05,
+        );
+        const waterVolume = ship.verticalPosition > 0.1 ? 0.14 : 0.32;
+        this.waterGain.gain.setTargetAtTime(waterVolume, currentAudioTime, 0.14);
     }
-    fx(id: string): void {
-        if (!this.ac || !this.enabled) return;
-        let ac = this.ac;
-        const sweep = (
-            a: number,
-            b: number,
-            d: number,
-            v: number,
-            type: OscillatorType | "noise" = "sine",
-            delay = 0,
-        ) => {
-            let t = ac.currentTime + delay,
-                src,
-                out;
-            if (type === "noise") {
-                src = ac.createBufferSource();
-                src.buffer = this.buf;
-                src.loop = true;
-                out = ac.createBiquadFilter();
-                out.type = "lowpass";
-                src.connect(out);
-            } else {
-                src = out = ac.createOscillator();
-                src.type = type;
-            }
-            out.frequency.setValueAtTime(a, t);
-            out.frequency.exponentialRampToValueAtTime(b, t + d);
-            const gain = ac.createGain();
-            gain.gain.setValueAtTime(0.0001, t);
-            gain.gain.exponentialRampToValueAtTime(v, t + 0.013);
-            gain.gain.exponentialRampToValueAtTime(0.0001, t + d);
-            out.connect(gain).connect(this.master);
-            src.start(t);
-            src.stop(t + d + 0.05);
-        };
-        switch (id) {
+
+    playSoundEffect(soundEffectId: string): void {
+        if (!this.audioContext || !this.enabled) return;
+
+        switch (soundEffectId) {
             case "tick":
-                sweep(625, 590, 0.18, 0.21);
+                this.playFrequencySweep(625, 590, 0.18, 0.21);
                 break;
             case "start":
-                sweep(1050, 1080, 0.47, 0.25);
-                sweep(145, 600, 0.71, 0.14);
+                this.playFrequencySweep(1050, 1080, 0.47, 0.25);
+                this.playFrequencySweep(145, 600, 0.71, 0.14);
                 break;
             case "perfect":
             case "air":
-            case "gate":
-                sweep(610, id === "air" ? 1950 : id === "perfect" ? 1580 : 1030, 0.36, 0.22);
-                sweep(3500, 280, 0.6, 0.48, "noise");
+            case "gate": {
+                let endFrequency = 1030;
+                if (soundEffectId === "air") {
+                    endFrequency = 1950;
+                } else if (soundEffectId === "perfect") {
+                    endFrequency = 1580;
+                }
+                this.playFrequencySweep(610, endFrequency, 0.36, 0.22);
+                this.playFrequencySweep(3500, 280, 0.6, 0.48, "noise");
                 break;
+            }
             case "warp":
             case "boost":
-                sweep(120, 680, 0.96, 0.28, "triangle");
-                sweep(8200, 600, 1.5, 0.84, "noise");
+                this.playFrequencySweep(120, 680, 0.96, 0.28, "triangle");
+                this.playFrequencySweep(8200, 600, 1.5, 0.84, "noise");
                 break;
             case "jump":
-                sweep(300, 3600, 0.97, 0.86, "noise");
+                this.playFrequencySweep(300, 3600, 0.97, 0.86, "noise");
                 break;
             case "hit":
-                sweep(117, 24, 0.45, 0.8, "triangle");
-                sweep(2200, 60, 0.64, 1.5, "noise");
+                this.playFrequencySweep(117, 24, 0.45, 0.8, "triangle");
+                this.playFrequencySweep(2200, 60, 0.64, 1.5, "noise");
                 break;
             case "land":
-                sweep(3900, 240, 0.55, 0.64, "noise");
+                this.playFrequencySweep(3900, 240, 0.55, 0.64, "noise");
                 break;
             case "finish":
-                sweep(235, 1150, 1, 0.3, "triangle");
-                sweep(800, 3000, 1.25, 0.65, "noise");
-                sweep(700, 1900, 0.8, 0.1, "sine", 0.23);
+                this.playFrequencySweep(235, 1150, 1, 0.3, "triangle");
+                this.playFrequencySweep(800, 3000, 1.25, 0.65, "noise");
+                this.playFrequencySweep(700, 1900, 0.8, 0.1, "sine", 0.23);
                 break;
             case "tap":
-                sweep(520, 830, 0.088, 0.12);
+                this.playFrequencySweep(520, 830, 0.088, 0.12);
                 break;
         }
     }
+
+    private playFrequencySweep(
+        startFrequency: number,
+        endFrequency: number,
+        durationSeconds: number,
+        peakVolume: number,
+        oscillatorType: OscillatorType | "noise" = "sine",
+        delaySeconds = 0,
+    ): void {
+        if (!this.audioContext) return;
+
+        const startAudioTime = this.audioContext.currentTime + delaySeconds;
+        let audioSource: AudioBufferSourceNode | OscillatorNode;
+        let frequencyNode: AudioNode & {
+            frequency: AudioParam;
+            type?: BiquadFilterType | OscillatorType;
+        };
+
+        if (oscillatorType === "noise") {
+            const noiseSource = this.audioContext.createBufferSource();
+            noiseSource.buffer = this.noiseBuffer;
+            noiseSource.loop = true;
+            const lowPassFilter = this.audioContext.createBiquadFilter();
+            lowPassFilter.type = "lowpass";
+            noiseSource.connect(lowPassFilter);
+            audioSource = noiseSource;
+            frequencyNode = lowPassFilter;
+        } else {
+            const oscillator = this.audioContext.createOscillator();
+            oscillator.type = oscillatorType;
+            audioSource = oscillator;
+            frequencyNode = oscillator;
+        }
+
+        frequencyNode.frequency.setValueAtTime(startFrequency, startAudioTime);
+        frequencyNode.frequency.exponentialRampToValueAtTime(
+            endFrequency,
+            startAudioTime + durationSeconds,
+        );
+        const effectGain = this.audioContext.createGain();
+        effectGain.gain.setValueAtTime(0.0001, startAudioTime);
+        effectGain.gain.exponentialRampToValueAtTime(peakVolume, startAudioTime + 0.013);
+        effectGain.gain.exponentialRampToValueAtTime(0.0001, startAudioTime + durationSeconds);
+        frequencyNode.connect(effectGain).connect(this.masterGain);
+        audioSource.start(startAudioTime);
+        audioSource.stop(startAudioTime + durationSeconds + 0.05);
+    }
 }
 
-export { Sound, effects, sizeFx, sparks };
+function ignoreAudioResumeFailure(): void {
+    // Audio is optional, so a blocked resume must not interrupt gameplay.
+}
+
+export { AudioManager, drawGameEffects, drawSpeedParticles, resizeEffectsCanvas };
