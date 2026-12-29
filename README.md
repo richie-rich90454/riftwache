@@ -67,4 +67,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md), [SUPPORT.md](SUPPORT.md), and [CODE_OF_C
 
 ## License
 
-No license is currently included. The source and artwork are not granted an open-source reuse license. The maintainer needs to choose a license before others can rely on permission to reuse or redistribute the project.
+Riftwache is licensed under the MIT License. See [LICENSE](LICENSE) for the terms.
