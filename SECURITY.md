@@ -4,7 +4,7 @@ Riftwache is a client-side browser game. It has no project-operated accounts, mu
 
 ## Supported code
 
-There is no published release-support schedule. Until the maintainer publishes one, security fixes are considered for the current default branch. The `1.0.0` value in `package.json` is package metadata and does not by itself establish a released or supported version.
+There is no published release-support schedule. Security fixes are considered for the current default branch. `v1.0.0` is the first tagged GitHub release; it does not establish an ongoing support schedule.
 
 ## Reporting a vulnerability
 
