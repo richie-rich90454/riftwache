@@ -9,88 +9,54 @@
         <meta name="theme-color" content="#031427" />
         <meta
             name="description"
-            content="An ocean racing game. Skim alien seas, catch the slipstream and launch through the sky in Riftwache."
+            content="Pilot a sci-fi hydrofoil across alien seas in a free browser racing game. Race three courses in fleet races, time trials, and Rift run score challenges with keyboard or touch controls."
         />
-        <link
-            rel="icon"
-            href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 50 50'%3E%3Crect width='50' height='50' fill='%23071c30' rx='10'/%3E%3Cpath fill='%23ffdb17' d='M6 38L20 10H46L40 23L28 26L35 38H22L17 26L25 19H32L33 17H26L15 38Z'/%3E%3C/svg%3E"
+        <link rel="canonical" href="https://richie-rich90454.github.io/riftwache/" />
+        <meta property="og:type" content="website" />
+        <meta property="og:site_name" content="Riftwache" />
+        <meta property="og:title" content="Riftwache — Sci-Fi Hydrofoil Racing" />
+        <meta
+            property="og:description"
+            content="Pilot a sci-fi hydrofoil across alien seas in a free browser racing game. Race three courses in fleet races, time trials, and Rift run score challenges with keyboard or touch controls."
         />
-        <title>Riftwache — Hydrofoil Racing</title>
+        <meta property="og:url" content="https://richie-rich90454.github.io/riftwache/" />
+        <meta
+            property="og:image"
+            content="https://richie-rich90454.github.io/riftwache/social-preview.jpg"
+        />
+        <meta property="og:image:width" content="1280" />
+        <meta property="og:image:height" content="640" />
+        <meta
+            property="og:image:alt"
+            content="Riftwache sci-fi hydrofoil racing game: a yellow craft races across an alien ocean under the Riftwache title."
+        />
+        <meta name="twitter:card" content="summary_large_image" />
+        <meta name="twitter:title" content="Riftwache — Sci-Fi Hydrofoil Racing" />
+        <meta
+            name="twitter:description"
+            content="A free, single-player sci-fi hydrofoil racing game for the browser."
+        />
+        <meta
+            name="twitter:image"
+            content="https://richie-rich90454.github.io/riftwache/social-preview.jpg"
+        />
+        <link rel="icon" type="image/svg+xml" href="./src/assets/favicon.svg?no-inline" />
+        <title>Riftwache — Sci-Fi Hydrofoil Racing</title>
+        <script type="application/ld+json">
+            {
+                "@context": "https://schema.org",
+                "@type": "VideoGame",
+                "name": "Riftwache",
+                "url": "https://richie-rich90454.github.io/riftwache/",
+                "description": "A single-player sci-fi hydrofoil racing game for the browser, with fleet races, time trials, and Rift run score challenges.",
+                "gamePlatform": "Web browser",
+                "genre": ["Arcade racing", "Science fiction"],
+                "applicationCategory": "GameApplication",
+                "inLanguage": "en"
+            }
+        </script>
     </head>
     <body>
-        <svg id="defs" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
-            <defs>
-                <symbol id="sound" viewBox="0 0 24 24">
-                    <path d="M3 9h4l5-4v14l-5-4H3z" fill="currentColor" />
-                    <path d="M16 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14" />
-                </symbol>
-                <symbol id="mute" viewBox="0 0 24 24">
-                    <path d="M3 9h4l5-4v14l-5-4H3z" fill="currentColor" />
-                    <path d="m16 9 6 6m0-6-6 6" />
-                </symbol>
-                <symbol id="full" viewBox="0 0 24 24">
-                    <path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5" />
-                </symbol>
-                <symbol id="small" viewBox="0 0 24 24">
-                    <path d="M4 9h5V4m11 5h-5V4M9 20v-5H4m11 5v-5h5" />
-                </symbol>
-                <symbol id="prize" viewBox="0 0 24 24">
-                    <path d="M6 4h12v3q0 8-6 8T6 7zM6 6H2q0 6 5 6m11-6h4q0 6-5 6m-5 3v4m-4 2h8" />
-                </symbol>
-                <symbol id="flag" viewBox="0 0 24 24">
-                    <path d="M3 22 6 3q4-2 8 0t8 0l-2 12q-4 2-8 0t-8 0" />
-                    <path
-                        d="M6 3q2-1 4-.8L9.4 6q2 0 4 1l.6-4q2 1 4 1l-.6 4q2 0 4-1l-.7 4q-2 1-4 1l-.7 4q-2 0-4-1l.7-4q2 1 4 1l.7-4q-2 0-4-1l-.7 4q-2-1-4-1l-.7 4q-2 0-4 1l.7-4q2-1 4-1l.7-4q-2 0-4 1z"
-                        fill="currentColor"
-                        stroke="none"
-                    />
-                </symbol>
-                <symbol id="jet" viewBox="0 0 24 24">
-                    <path d="M2 19 11 3q1-1.5 2 0l9 16-10-4zM12 15v-5M9 19l3-1.3 3 1.3" />
-                </symbol>
-                <symbol id="gamepad" viewBox="0 0 24 24">
-                    <path
-                        d="M8 6h8q4 0 5 6l1 5c.5 3-2.4 4-4.3 1.8L15 16H9l-2.7 2.8C4.4 21 1.5 20 2 17l1-5q1-6 5-6ZM6 11h4M8 9v4m7 0h.1M17 10h.1"
-                    />
-                </symbol>
-                <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6" /></symbol>
-                <symbol id="back" viewBox="0 0 24 24">
-                    <path d="m15 5-7 7 7 7" stroke-width="2.7" />
-                </symbol>
-                <symbol id="next" viewBox="0 0 24 24">
-                    <path d="m9 5 7 7-7 7" stroke-width="2.7" />
-                </symbol>
-                <symbol id="time" viewBox="0 0 24 24">
-                    <path d="M10 2h4m-2 0v3m6 3 2-2m-8 7 3-3" />
-                    <circle cx="12" cy="13" r="8" />
-                </symbol>
-                <symbol id="start" viewBox="0 0 24 24">
-                    <path d="m6 3 14 9-14 9z" fill="currentColor" />
-                </symbol>
-                <symbol id="pause" viewBox="0 0 24 24">
-                    <path d="M8 5v14m8-14v14" stroke-width="4" />
-                </symbol>
-                <symbol id="bolt" viewBox="0 0 24 24">
-                    <path d="M12 2 4 14h7l-2 8 11-13h-7l3-7z" fill="currentColor" />
-                </symbol>
-                <symbol id="check" viewBox="0 0 24 24">
-                    <path d="m4 12 6 6 10-12" stroke-width="3" />
-                </symbol>
-                <symbol id="lock" viewBox="0 0 24 24">
-                    <rect x="5" y="10" width="14" height="11" rx="2" />
-                    <path d="M8 10V7a4 4 0 0 1 8 0v3" />
-                </symbol>
-                <symbol id="repeat" viewBox="0 0 24 24">
-                    <path d="M3 11a9 9 0 1 1 2 7M3 4v7h7" />
-                </symbol>
-                <symbol id="home" viewBox="0 0 24 24">
-                    <path d="M2 11 12 3l10 8m-3-2v12h-5v-7h-4v7H5V9" />
-                </symbol>
-                <symbol id="route" viewBox="0 0 24 24">
-                    <path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15m6-12v15" />
-                </symbol>
-            </defs>
-        </svg>
         <main id="game">
             <div id="poster"></div>
             <canvas id="scene" hidden aria-label="Three-dimensional ocean race"></canvas>
@@ -98,59 +64,22 @@
             <div id="homeScreen">
                 <section id="mainMenu" aria-label="Riftwache main menu">
                     <h1 aria-label="Riftwache">
-                        <svg viewBox="0 0 494 165" role="img" aria-hidden="true">
-                            <g
-                                transform="translate(58,1) skewX(-19)"
-                                fill="white"
-                                fill-rule="evenodd"
-                            >
-                                <path
-                                    d="M0 0H95Q108 0 108 12V32Q108 43 96 45L79 48 106 73H65L39 43V35H74L76 33V23L74 21H33V73H0V36L18 33H0Z"
-                                />
-                                <path d="M119 0H153V73H119V36L135 33H119Z" />
-                                <path d="M165 0H261V21H198V31H253V50H198V73H165V36L181 33H165Z" />
-                                <path d="M269 0H373V21H338V73H304V21H269Z" />
-                                <path
-                                    d="M384 0H401L394 21H377Z M409 0H420L413 21H402Z M428 0H435L428 21H421Z"
-                                    fill="#ffdb19"
-                                />
-                            </g>
-                            <g
-                                transform="translate(29,84) skewX(-19) scale(.79 1)"
-                                fill="#ffdb19"
-                                fill-rule="evenodd"
-                            >
-                                <path
-                                    d="M0 0H34L38 43 62 0H90L99 44 118 0H152L111 76H78L70 39 49 76H13Z"
-                                />
-                                <path
-                                    d="M115 76 170 0H216L240 76H205L202 64H159L151 76ZM173 44H197L191 20Z"
-                                />
-                                <path
-                                    d="M347 0H247L227 18V58L247 76H347V55H269L255 43V33L269 21H347Z"
-                                />
-                                <path
-                                    d="M355 0H389V27H424V0H458V76H424V48H389V76H355V42L371 39H355Z"
-                                />
-                                <path
-                                    d="M473 0H574V21H506V29H564V46H506V55H575V76H473V42L490 39H473Z"
-                                />
-                            </g>
-                        </svg>
+                        <img src="./src/assets/riftwache.svg?no-inline" alt="" />
                     </h1>
+                    <p class="tagline">High-speed hydrofoil racing on alien seas.</p>
                     <div class="menuActions">
                         <button id="race" class="primary">
-                            <svg><use href="#flag" /></svg>
+                            <span class="icon flag" aria-hidden="true"></span>
                             <span>Start race</span>
                             <i></i>
                         </button>
                         <div class="subactions">
                             <button id="hangar">
-                                <svg><use href="#jet" /></svg>
+                                <span class="icon jet" aria-hidden="true"></span>
                                 Hangar
                             </button>
                             <button id="controls">
-                                <svg><use href="#gamepad" /></svg>
+                                <span class="icon gamepad" aria-hidden="true"></span>
                                 How to play
                             </button>
                         </div>
@@ -166,27 +95,27 @@
                     </button>
                     <div class="steppers">
                         <button id="prev" aria-label="Previous course">
-                            <svg><use href="#back" /></svg>
+                            <span class="icon back" aria-hidden="true"></span>
                         </button>
                         <button id="nextTrack" aria-label="Next course">
-                            <svg><use href="#next" /></svg>
+                            <span class="icon next" aria-hidden="true"></span>
                         </button>
                     </div>
                 </section>
                 <button id="modeButton">
-                    <svg><use href="#flag" /></svg>
+                    <span class="icon flag" aria-hidden="true"></span>
                     <span>Race mode</span>
                 </button>
             </div>
             <div class="utilities" id="utilities">
                 <button class="circle" id="records" title="Records" aria-label="Records">
-                    <svg><use href="#prize" /></svg>
+                    <span class="icon prize" aria-hidden="true"></span>
                 </button>
                 <button class="circle" id="audio" title="Mute" aria-label="Mute">
-                    <svg><use href="#sound" /></svg>
+                    <span class="icon sound" aria-hidden="true"></span>
                 </button>
                 <button class="circle" id="expand" title="Fullscreen" aria-label="Fullscreen">
-                    <svg><use href="#full" /></svg>
+                    <span class="icon full" aria-hidden="true"></span>
                 </button>
             </div>
             <section id="hud" hidden>
@@ -208,7 +137,7 @@
                         <b id="clock"></b>
                     </div>
                     <button id="pauseButton" class="circle" aria-label="Pause">
-                        <svg><use href="#pause" /></svg>
+                        <span class="icon pause" aria-hidden="true"></span>
                     </button>
                 </div>
                 <div id="callout" role="status"></div>
@@ -220,7 +149,7 @@
                     </div>
                     <div class="meter"><div id="fuel"></div></div>
                     <div class="boostLabel">
-                        <svg><use href="#bolt" /></svg>
+                        <span class="icon bolt" aria-hidden="true"></span>
                         <span id="chargeLabel">Boost</span>
                         <kbd>Space</kbd>
                     </div>
@@ -232,13 +161,13 @@
                 </div>
                 <div id="mobile">
                     <button aria-label="Steer left" id="left">
-                        <svg><use href="#back" /></svg>
+                        <span class="icon back" aria-hidden="true"></span>
                     </button>
                     <button aria-label="Steer right" id="right">
-                        <svg><use href="#next" /></svg>
+                        <span class="icon next" aria-hidden="true"></span>
                     </button>
                     <button aria-label="Boost" id="boost">
-                        <svg><use href="#bolt" /></svg>
+                        <span class="icon bolt" aria-hidden="true"></span>
                     </button>
                 </div>
                 <div id="hint"></div>
@@ -253,6 +182,12 @@
                 ></div>
             </section>
             <div id="wipe"></div>
+            <noscript>
+                <p class="noScript">
+                    Riftwache is a single-player sci-fi hydrofoil racing game. Enable JavaScript to
+                    race across the alien ocean courses.
+                </p>
+            </noscript>
         </main>
         <script type="module" src="/src/main.ts"></script>
     </body>
