@@ -1,28 +1,32 @@
 # Changelog
 
-This file records user-facing changes. The local repository has no version tags or verified GitHub releases, so no historical release entries are inferred from the `package.json` version.
+This file records user-facing changes for tagged releases. The first release is `v1.0.0`.
 
-## Unreleased
+## [1.0.0] - 2026-12-29
 
 ### Added
 
-- SVG logo, favicon, icons, and game artwork embedded into the single-file production page; source SVGs remain discrete files.
-- GitHub Pages pull-request build checks and deployment workflow.
-- Search metadata, a one-page sitemap, and a prepared social preview image.
-- Contribution, support, security, citation, and issue-reporting guidance.
+- Three solo race modes: Fleet race, Time trial with a local ghost replay, and Rift run score challenges.
+- Three courses: Azure Reach, Ember Strait, and Polar Rift.
+- Keyboard and touch controls, craft paint choices, a custom WebGL scene renderer with a Canvas fallback, and synthesized Web Audio effects.
+- Browser-local race records, settings, and time-trial ghosts.
+- A single-file production game page with JavaScript, CSS, SVGs, and runtime artwork embedded. Search and social-preview files stay available as separate GitHub Pages resources.
+- GitHub Pages CI, search metadata, a sitemap, a social preview, contributor guidance, and issue-reporting forms.
 
 ### Changed
 
-- Clarified the browser game description, controls, setup, and current license status.
+- Corrected the game identity to Riftwache. Existing saves under the old `riftwake.v3` key remain readable; new writes use `riftwache.v3`.
+- Documented the keyboard, mouse, and touch controls, build steps, and current license status.
 
 ### Fixed
 
-- Corrected the Riftwache wordmark spelling in the rendered game identity.
+- Corrected the Riftwache spelling in the rendered wordmark and game identity.
 
-### Security
+### Scope
 
-- No security fixes are recorded in this unreleased entry.
+- The game is single-player and has no accounts, cloud saves, online multiplayer, or project-operated backend.
+- No license is included. The release does not grant permission to reuse or redistribute the source or artwork.
 
-### Breaking changes
+### Checks
 
-- None recorded.
+- The repository workflow checks formatting, TypeScript style, type correctness, simulation behavior, and the production build.
