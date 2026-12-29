@@ -1,0 +1,8 @@
+cff-version: 1.2.0
+message: "If you use Riftwache in research or teaching, cite the software using this metadata."
+type: software
+title: Riftwache
+authors:
+    - alias: richie-rich90454
+version: 1.0.0
+repository-code: "https://github.com/richie-rich90454/riftwache"
