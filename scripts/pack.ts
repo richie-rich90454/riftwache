@@ -3,30 +3,45 @@ import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "vite";
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const dist = join(root, "dist");
+const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const distributionDirectory = join(repositoryRoot, "dist");
 
-function read(file: string): string {
-    return readFileSync(file, "utf8");
+function readUtf8File(filePath: string): string {
+    return readFileSync(filePath, "utf8");
 }
 
-async function pack(): Promise<void> {
+function getOutputHtmlPath(): string {
+    const requestedOutputPath = process.argv[2];
+
+    if (requestedOutputPath === undefined) {
+        return join(repositoryRoot, "Riftwache.html");
+    }
+
+    return resolve(requestedOutputPath);
+}
+
+async function buildAndWritePortableHtml(): Promise<void> {
     await build();
 
-    const output = resolve(process.argv[2] ?? join(root, "Riftwache.html"));
-    const html = read(join(dist, "index.html"));
-    writeFileSync(output, html, "utf8");
+    const outputHtmlPath = getOutputHtmlPath();
+    const htmlDocument = readUtf8File(join(distributionDirectory, "index.html"));
+    writeFileSync(outputHtmlPath, htmlDocument, "utf8");
 
-    for (const name of readdirSync(dist)) {
-        if (extname(name) === ".svg") {
-            copyFileSync(join(dist, name), join(dirname(output), name));
+    for (const assetFileName of readdirSync(distributionDirectory)) {
+        if (extname(assetFileName) === ".svg") {
+            copyFileSync(
+                join(distributionDirectory, assetFileName),
+                join(dirname(outputHtmlPath), assetFileName),
+            );
         }
     }
 
-    console.log(`Wrote ${output}`);
+    console.log(`Wrote ${outputHtmlPath}`);
 }
 
-void pack().catch((error: unknown) => {
+function reportPackingFailure(error: unknown): void {
     console.error(error);
     process.exitCode = 1;
-});
+}
+
+void buildAndWritePortableHtml().catch(reportPackingFailure);
