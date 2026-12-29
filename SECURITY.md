@@ -8,7 +8,7 @@ There is no published release-support schedule. Until the maintainer publishes o
 
 ## Reporting a vulnerability
 
-Do not post exploitable details in a public issue. Use GitHub's **Report a vulnerability** flow on the repository if it is available. This checkout cannot verify whether private vulnerability reporting is enabled. If the flow is unavailable, the maintainer needs to enable it or publish a private security contact before confidential reports can be accepted.
+Do not post exploitable details in a public issue. Use GitHub's **Report a vulnerability** flow on the repository. Private vulnerability reporting is enabled, so reports can be sent to the maintainers without publishing the details in an issue.
 
 Include the affected commit or version, browser and operating system, a concise impact description, and steps or a proof of concept that can be shared privately. Avoid including real player data or unrelated personal information.
 
