@@ -1,513 +1,950 @@
 import {
-    abs,
-    atan2,
-    clamp,
-    cos,
-    exp,
-    floor,
-    max,
-    min,
-    mix,
-    PI,
-    pow,
-    round,
-    sin,
-    sqrt,
-    TAU,
+    absoluteValue,
+    clampToRange,
+    cosine,
+    exponential,
+    floorToInteger,
+    maximum,
+    minimum,
+    interpolateLinearly,
+    roundToNearestInteger,
+    sine,
 } from "./math.ts";
 
-type CurvePart = [amplitude: number, frequency: number, phase: number];
-type TrackDefinition = {
-    name: string;
-    length: number;
-    level: string;
-    gates: number;
-    curve: CurvePart[];
-    light: [number, number, number];
-    mist: number;
-    ocean: number;
-    cap: number;
-    cliff: number;
-    trim: number;
-    glow: number;
-};
-type Hoop = { z: number; x: number; air: boolean; h: number; index: number };
-type Marker = { z: number; x: number };
-type Ship = {
-    z: number;
-    x: number;
-    v: number;
-    dx: number;
-    roll: number;
-    y: number;
-    tilt: number;
-    jump: number;
-    paint: number;
-    burst: number;
-    i: number;
-};
-type RaceEvent = "hit" | "boost" | "jump" | "land" | "air" | "perfect" | "gate" | "miss" | "warp";
-type Paint = { name: string; color: number; unlock?: string; free?: boolean };
+/** Stores lateral amplitude, radians per course unit, and phase in radians. */
+type CourseCurveComponent = [amplitude: number, frequency: number, phaseRadians: number];
+type CourseDifficulty = "Easy" | "Medium" | "Hard";
 
-function randomSource(seed: number): () => number {
-    let n = seed >>> 0;
-    return function () {
-        n = (1664525 * n + 1013904223) >>> 0;
-        return n / 4294967296;
-    };
+type CourseDefinition = {
+    courseName: string;
+    courseLength: number;
+    difficulty: CourseDifficulty;
+    gateCount: number;
+    curveComponents: CourseCurveComponent[];
+    lightingMultipliers: [redMultiplier: number, greenMultiplier: number, blueMultiplier: number];
+    mistColor: number;
+    oceanColor: number;
+    terrainTopColor: number;
+    cliffColor: number;
+    trimColor: number;
+    glowColor: number;
+};
+
+type Gate = {
+    distanceAlongCourse: number;
+    lateralPosition: number;
+    isAerial: boolean;
+    centerHeight: number;
+    gateIndex: number;
+};
+
+type CourseMarker = {
+    distanceAlongCourse: number;
+    lateralPosition: number;
+};
+
+type CourseObstacle = CourseMarker;
+type JumpRamp = CourseMarker;
+
+/** Distance and positions use course-world units; speed uses course units per second. */
+type Ship = {
+    distanceAlongCourse: number;
+    lateralPosition: number;
+    forwardSpeed: number;
+    lateralVelocity: number;
+    rollAngleRadians: number;
+    verticalPosition: number;
+    pitchAngleRadians: number;
+    jumpStartDistance: number;
+    paintColor: number;
+    boostDuration: number;
+    rivalIndex: number;
+};
+
+type RaceEvent = "hit" | "boost" | "jump" | "land" | "air" | "perfect" | "gate" | "miss" | "warp";
+
+type ShipPaint = {
+    paintName: string;
+    paintColor: number;
+    unlockRequirement?: string;
+    isFree?: boolean;
+};
+
+/** Keeps generated gate layouts stable for the same course index and seed. */
+function createSeededRandomGenerator(seed: number): () => number {
+    let generatorState = seed >>> 0;
+
+    function generateNextRandomValue(): number {
+        generatorState =
+            (SEEDED_RANDOM_MULTIPLIER * generatorState + SEEDED_RANDOM_INCREMENT) >>> 0;
+        return generatorState / UINT32_RANGE;
+    }
+
+    return generateNextRandomValue;
 }
-const tracks: TrackDefinition[] = [
+
+const courseDefinitions: CourseDefinition[] = [
     {
-        name: "Azure Reach",
-        length: 3600,
-        level: "Easy",
-        gates: 25,
-        curve: [
+        courseName: "Azure Reach",
+        courseLength: 3600,
+        difficulty: "Easy",
+        gateCount: 25,
+        curveComponents: [
             [29, 0.0101, 0],
             [12, 0.016, 1.2],
             [6, 0.022, 3],
         ],
-        light: [0.96, 1, 0.99],
-        mist: 0xabdcf1,
-        ocean: 0x006982,
-        cap: 0x7baf35,
-        cliff: 0x354f60,
-        trim: 0xffbd20,
-        glow: 0x14efff,
+        lightingMultipliers: [0.96, 1, 0.99],
+        mistColor: 0xabdcf1,
+        oceanColor: 0x006982,
+        terrainTopColor: 0x7baf35,
+        cliffColor: 0x354f60,
+        trimColor: 0xffbd20,
+        glowColor: 0x14efff,
     },
     {
-        name: "Ember Strait",
-        length: 4400,
-        level: "Medium",
-        gates: 34,
-        curve: [
+        courseName: "Ember Strait",
+        courseLength: 4400,
+        difficulty: "Medium",
+        gateCount: 34,
+        curveComponents: [
             [45, 0.009, 1.4],
             [20, 0.016, 4.7],
             [6, 0.025, 5],
         ],
-        light: [1, 0.79, 0.63],
-        mist: 0xf6a287,
-        ocean: 0x3a3d68,
-        cap: 0xe49052,
-        cliff: 0x80485a,
-        trim: 0xff6e19,
-        glow: 0x50fbfc,
+        lightingMultipliers: [1, 0.79, 0.63],
+        mistColor: 0xf6a287,
+        oceanColor: 0x3a3d68,
+        terrainTopColor: 0xe49052,
+        cliffColor: 0x80485a,
+        trimColor: 0xff6e19,
+        glowColor: 0x50fbfc,
     },
     {
-        name: "Polar Rift",
-        length: 5400,
-        level: "Hard",
-        gates: 45,
-        curve: [
+        courseName: "Polar Rift",
+        courseLength: 5400,
+        difficulty: "Hard",
+        gateCount: 45,
+        curveComponents: [
             [47, 0.01, 1.2],
             [15, 0.021, 2],
             [6, 0.027, 2.5],
         ],
-        light: [0.54, 0.74, 1],
-        mist: 0x6294dd,
-        ocean: 0x032955,
-        cap: 0xd5f7ff,
-        cliff: 0x4079b2,
-        trim: 0x884cf9,
-        glow: 0x48f5ff,
+        lightingMultipliers: [0.54, 0.74, 1],
+        mistColor: 0x6294dd,
+        oceanColor: 0x032955,
+        terrainTopColor: 0xd5f7ff,
+        cliffColor: 0x4079b2,
+        trimColor: 0x884cf9,
+        glowColor: 0x48f5ff,
     },
 ];
-const paints: Paint[] = [
-    { name: "Solar flare", color: 0xffb900, unlock: "", free: true },
-    { name: "Fire coral", color: 0xff3535, unlock: "", free: true },
-    { name: "Lagoon", color: 0x00eee1, unlock: "", free: true },
-    { name: "Ultraviolet", color: 0xac55ff, unlock: "Finish a race or time trial." },
-    { name: "Glacier", color: 0xe8f6ff, unlock: "Collect 15 gates in one run." },
-    { name: "Sakura", color: 0xff5ca9, unlock: "Win a race against the fleet." },
-];
-const names = ["MAKO", "NOVA", "KAI", "LYNX", "VEX"];
-const timeString = (n: number): string =>
-    n > 0
-        ? floor(n / 60) +
-          ":" +
-          String(floor(n % 60)).padStart(2, "0") +
-          "." +
-          String(floor(n * 100) % 100).padStart(2, "0")
-        : "0:00.00";
-const rankString = (n: number): string => n + ["th", "st", "nd", "rd", "th", "th", "th"][n];
-const JUMP = 78,
-    JHEIGHT = 8.7;
-function wave(z: number, x: number, t: number): number {
-    return 0.18 * sin(z * 0.2 + x * 0.06 + t * 1.1) + 0.09 * sin(z * 0.32 - x * 0.35 + t * 2.5);
-}
-class Course {
-    id: number;
-    sector: number;
-    seed: number;
-    name: string;
-    length: number;
-    level: string;
-    gates: number;
-    curve: CurvePart[];
-    light: [number, number, number];
-    mist: number;
-    ocean: number;
-    cap: number;
-    cliff: number;
-    trim: number;
-    glow: number;
-    hoops: Hoop[];
-    blocks: Marker[];
-    ramps: Marker[];
-    interval: number;
 
-    constructor(id: number, sector = -1, seed = 0) {
-        Object.assign(this, tracks[id]);
-        this.id = id;
-        this.sector = sector;
-        this.seed = seed;
-        if (sector >= 0) {
-            this.length = max(1330, 1650 - 45 * sector);
-            this.gates = 12;
-            this.curve = this.curve.map(
-                ([a, f, p], i) =>
-                    [
-                        a * (1 + min(0.31, 0.029 * sector)),
-                        f,
-                        p + (seed % 996) * 0.035 + i * sector,
-                    ] as CurvePart,
+const shipPaints: ShipPaint[] = [
+    { paintName: "Solar flare", paintColor: 0xffb900, unlockRequirement: "", isFree: true },
+    { paintName: "Fire coral", paintColor: 0xff3535, unlockRequirement: "", isFree: true },
+    { paintName: "Lagoon", paintColor: 0x00eee1, unlockRequirement: "", isFree: true },
+    {
+        paintName: "Ultraviolet",
+        paintColor: 0xac55ff,
+        unlockRequirement: "Finish a race or time trial.",
+    },
+    {
+        paintName: "Glacier",
+        paintColor: 0xe8f6ff,
+        unlockRequirement: "Collect 15 gates in one run.",
+    },
+    {
+        paintName: "Sakura",
+        paintColor: 0xff5ca9,
+        unlockRequirement: "Win a race against the fleet.",
+    },
+];
+
+const rivalNames = ["MAKO", "NOVA", "KAI", "LYNX", "VEX"];
+const rivalPaintIndices = [1, 3, 2, 5, 4];
+const rivalStartingLateralPositions = [-5, 5, -9, 9, 0];
+const rivalPreferredGatePositions = [-4, 6, -10, 10, 1];
+const JUMP_DISTANCE = 78;
+const JUMP_APEX_HEIGHT = 8.7;
+const FIRST_GATE_DISTANCE = 108;
+const GATE_SPACING_END_MARGIN = 245;
+const ENDLESS_COURSE_BASE_LENGTH = 1650;
+const ENDLESS_COURSE_LENGTH_REDUCTION_PER_SECTOR = 45;
+const MINIMUM_ENDLESS_COURSE_LENGTH = 1330;
+const ENDLESS_GATE_COUNT = 12;
+const MAXIMUM_GATE_LATERAL_POSITION = 12;
+const AERIAL_GATE_APPROACH_DISTANCE = 34;
+const MAXIMUM_GATE_LATERAL_ERROR = 7.25;
+const MAXIMUM_GATE_VERTICAL_ERROR = 4.2;
+const PERFECT_GATE_LATERAL_ERROR = 2.85;
+const MAXIMUM_OBSTACLE_VERTICAL_POSITION = 2.4;
+const MAXIMUM_OBSTACLE_LATERAL_ERROR = 3.65;
+const ENDLESS_COURSE_WRAP_DISTANCE = 75;
+const COURSE_LAYOUT_SEED_OFFSET = 580;
+const ENDLESS_SECTOR_SEED_MULTIPLIER = 101;
+const CURVE_PHASE_SEED_MODULUS = 996;
+const CURVE_PHASE_SEED_SCALE = 0.035;
+const COURSE_SEED_STEP_PER_SECTOR = 178709;
+const UINT32_RANGE = 4294967296;
+const SEEDED_RANDOM_MULTIPLIER = 1664525;
+const SEEDED_RANDOM_INCREMENT = 1013904223;
+const COURSE_INDEX_SEED_MULTIPLIER = 1249;
+
+function formatRaceTime(timeSeconds: number): string {
+    if (timeSeconds > 0) {
+        const wholeMinutes = floorToInteger(timeSeconds / 60);
+        const wholeSeconds = floorToInteger(timeSeconds % 60);
+        const hundredths = floorToInteger(timeSeconds * 100) % 100;
+
+        return (
+            wholeMinutes +
+            ":" +
+            String(wholeSeconds).padStart(2, "0") +
+            "." +
+            String(hundredths).padStart(2, "0")
+        );
+    }
+
+    return "0:00.00";
+}
+
+function formatOrdinalRank(finishingPosition: number): string {
+    return finishingPosition + ["th", "st", "nd", "rd", "th", "th", "th"][finishingPosition];
+}
+
+/** Combines two fixed sine waves so the water stays deterministic during a race. */
+function calculateWaterWaveHeight(
+    distanceAlongCourse: number,
+    lateralPosition: number,
+    elapsedTime: number,
+): number {
+    return (
+        0.18 * sine(distanceAlongCourse * 0.2 + lateralPosition * 0.06 + elapsedTime * 1.1) +
+        0.09 * sine(distanceAlongCourse * 0.32 - lateralPosition * 0.35 + elapsedTime * 2.5)
+    );
+}
+
+class Course {
+    courseIndex: number;
+    endlessSectorIndex: number;
+    courseSeed: number;
+    courseName: string;
+    courseLength: number;
+    difficulty: CourseDifficulty;
+    gateCount: number;
+    curveComponents: CourseCurveComponent[];
+    lightingMultipliers: [redMultiplier: number, greenMultiplier: number, blueMultiplier: number];
+    mistColor: number;
+    oceanColor: number;
+    terrainTopColor: number;
+    cliffColor: number;
+    trimColor: number;
+    glowColor: number;
+    gates: Gate[];
+    obstacles: CourseObstacle[];
+    jumpRamps: JumpRamp[];
+    gateSpacing: number;
+
+    constructor(courseIndex: number, endlessSectorIndex = -1, courseSeed = 0) {
+        const definition = courseDefinitions[courseIndex];
+
+        this.courseIndex = courseIndex;
+        this.endlessSectorIndex = endlessSectorIndex;
+        this.courseSeed = courseSeed;
+        this.courseName = definition.courseName;
+        this.courseLength = definition.courseLength;
+        this.difficulty = definition.difficulty;
+        this.gateCount = definition.gateCount;
+        this.curveComponents = definition.curveComponents;
+        this.lightingMultipliers = definition.lightingMultipliers;
+        this.mistColor = definition.mistColor;
+        this.oceanColor = definition.oceanColor;
+        this.terrainTopColor = definition.terrainTopColor;
+        this.cliffColor = definition.cliffColor;
+        this.trimColor = definition.trimColor;
+        this.glowColor = definition.glowColor;
+
+        if (endlessSectorIndex >= 0) {
+            this.courseLength = maximum(
+                MINIMUM_ENDLESS_COURSE_LENGTH,
+                ENDLESS_COURSE_BASE_LENGTH -
+                    ENDLESS_COURSE_LENGTH_REDUCTION_PER_SECTOR * endlessSectorIndex,
             );
-        }
-        const rand = randomSource(580 + pseudoSeed(id) + seed + max(0, sector) * 101);
-        this.hoops = [];
-        this.blocks = [];
-        this.ramps = [];
-        let lane = 0;
-        const dz = (this.interval = (this.length - 245) / (this.gates - 1));
-        for (let i = 0; i < this.gates; i++) {
-            const air = i > 1 && (i % (6 - id) === 3 - (id % 2) || i === this.gates - 1);
-            if (i > 0) {
-                let shift =
-                    (6 + rand() * (5 + 2 * id)) *
-                    (lane > 4 ? -1 : lane < -4 ? 1 : rand() > 0.5 ? 1 : -1);
-                lane = clamp(lane + shift, -12, 12);
-                if (id === 0 && sector < 0 && abs(lane) < 5 && i % 3 !== 0)
-                    lane = lane < 0 ? -6 : 6;
-                if (air && abs(lane) < 4) lane = lane < 0 ? -5 : 5;
-                if (id === 0 && sector < 0 && i > 3 && i % 4 === 3) lane = lane < 0 ? -10 : 10;
+            this.gateCount = ENDLESS_GATE_COUNT;
+
+            const adjustedCurveComponents: CourseCurveComponent[] = [];
+            for (
+                let componentIndex = 0;
+                componentIndex < this.curveComponents.length;
+                componentIndex++
+            ) {
+                const curveComponent = this.curveComponents[componentIndex];
+                const amplitude = curveComponent[0];
+                const frequency = curveComponent[1];
+                const phaseRadians = curveComponent[2];
+
+                adjustedCurveComponents.push([
+                    amplitude * (1 + minimum(0.31, 0.029 * endlessSectorIndex)),
+                    frequency,
+                    phaseRadians +
+                        (courseSeed % CURVE_PHASE_SEED_MODULUS) * CURVE_PHASE_SEED_SCALE +
+                        componentIndex * endlessSectorIndex,
+                ]);
             }
-            const z = 108 + i * dz;
-            const hoop = { z, x: lane, air, h: air ? JHEIGHT + 1.1 : 1.35, index: i };
-            this.hoops.push(hoop);
-            if (air) this.ramps.push({ z: z - JUMP / 2, x: lane });
-            if (!air && i >= 2 && (id > 0 || i % 3 !== 1)) {
-                let prev = this.hoops[i - 1];
-                let mid = (prev.x + lane) * 0.5;
-                let side = rand() > 0.5 ? 1 : -1;
-                let bx = clamp(mid + side * (5.8 + rand() * 3), -15.5, 15.5);
-                this.blocks.push({ z: z - dz * 0.48, x: bx });
-                if (id === 2 && i % 3 === 0)
-                    this.blocks.push({ z: z - dz * 0.48, x: clamp(mid - side * 8, -16, 16) });
+
+            this.curveComponents = adjustedCurveComponents;
+        }
+
+        const randomGenerator = createSeededRandomGenerator(
+            COURSE_LAYOUT_SEED_OFFSET +
+                deriveCourseSeed(courseIndex) +
+                courseSeed +
+                maximum(0, endlessSectorIndex) * ENDLESS_SECTOR_SEED_MULTIPLIER,
+        );
+        this.gates = [];
+        this.obstacles = [];
+        this.jumpRamps = [];
+        let previousGateLateralPosition = 0;
+        this.gateSpacing = (this.courseLength - GATE_SPACING_END_MARGIN) / (this.gateCount - 1);
+
+        for (let gateIndex = 0; gateIndex < this.gateCount; gateIndex++) {
+            const isAerial =
+                gateIndex > 1 &&
+                (gateIndex % (6 - courseIndex) === 3 - (courseIndex % 2) ||
+                    gateIndex === this.gateCount - 1);
+
+            if (gateIndex > 0) {
+                const laneShiftMagnitude = 6 + randomGenerator() * (5 + 2 * courseIndex);
+                let laneShiftDirection: number;
+
+                if (previousGateLateralPosition > 4) {
+                    laneShiftDirection = -1;
+                } else if (previousGateLateralPosition < -4) {
+                    laneShiftDirection = 1;
+                } else {
+                    laneShiftDirection = randomGenerator() > 0.5 ? 1 : -1;
+                }
+
+                const laneShift = laneShiftMagnitude * laneShiftDirection;
+                previousGateLateralPosition = clampToRange(
+                    previousGateLateralPosition + laneShift,
+                    -MAXIMUM_GATE_LATERAL_POSITION,
+                    MAXIMUM_GATE_LATERAL_POSITION,
+                );
+
+                if (
+                    courseIndex === 0 &&
+                    endlessSectorIndex < 0 &&
+                    absoluteValue(previousGateLateralPosition) < 5 &&
+                    gateIndex % 3 !== 0
+                ) {
+                    previousGateLateralPosition = previousGateLateralPosition < 0 ? -6 : 6;
+                }
+
+                if (isAerial && absoluteValue(previousGateLateralPosition) < 4) {
+                    previousGateLateralPosition = previousGateLateralPosition < 0 ? -5 : 5;
+                }
+
+                if (
+                    courseIndex === 0 &&
+                    endlessSectorIndex < 0 &&
+                    gateIndex > 3 &&
+                    gateIndex % 4 === 3
+                ) {
+                    previousGateLateralPosition = previousGateLateralPosition < 0 ? -10 : 10;
+                }
+            }
+
+            const distanceAlongCourse = FIRST_GATE_DISTANCE + gateIndex * this.gateSpacing;
+            const gate: Gate = {
+                distanceAlongCourse,
+                lateralPosition: previousGateLateralPosition,
+                isAerial,
+                centerHeight: isAerial ? JUMP_APEX_HEIGHT + 1.1 : 1.35,
+                gateIndex,
+            };
+            this.gates.push(gate);
+
+            if (isAerial) {
+                this.jumpRamps.push({
+                    distanceAlongCourse: distanceAlongCourse - JUMP_DISTANCE / 2,
+                    lateralPosition: previousGateLateralPosition,
+                });
+            }
+
+            if (!isAerial && gateIndex >= 2 && (courseIndex > 0 || gateIndex % 3 !== 1)) {
+                const previousGate = this.gates[gateIndex - 1];
+                const midpointLateralPosition =
+                    (previousGate.lateralPosition + previousGateLateralPosition) * 0.5;
+                const obstacleSide = randomGenerator() > 0.5 ? 1 : -1;
+                const obstacleLateralPosition = clampToRange(
+                    midpointLateralPosition + obstacleSide * (5.8 + randomGenerator() * 3),
+                    -15.5,
+                    15.5,
+                );
+
+                this.obstacles.push({
+                    distanceAlongCourse: distanceAlongCourse - this.gateSpacing * 0.48,
+                    lateralPosition: obstacleLateralPosition,
+                });
+
+                if (courseIndex === 2 && gateIndex % 3 === 0) {
+                    this.obstacles.push({
+                        distanceAlongCourse: distanceAlongCourse - this.gateSpacing * 0.48,
+                        lateralPosition: clampToRange(
+                            midpointLateralPosition - obstacleSide * 8,
+                            -16,
+                            16,
+                        ),
+                    });
+                }
             }
         }
     }
-    center(z: number): number {
-        let s = 0;
-        for (const [a, f, p] of this.curve) s += a * sin(f * z + p);
-        return s;
+
+    /** Evaluates the centerline's lateral offset by summing its sinusoidal curve components. */
+    centerlineOffsetAtDistance(distanceAlongCourse: number): number {
+        let accumulatedLateralOffset = 0;
+
+        for (const curveComponent of this.curveComponents) {
+            const amplitude = curveComponent[0];
+            const frequency = curveComponent[1];
+            const phaseRadians = curveComponent[2];
+            accumulatedLateralOffset +=
+                amplitude * sine(frequency * distanceAlongCourse + phaseRadians);
+        }
+
+        return accumulatedLateralOffset;
     }
-    slope(z: number): number {
-        let s = 0;
-        for (const [a, f, p] of this.curve) s += a * f * cos(f * z + p);
-        return s;
+
+    /** Returns the first derivative of the centerline offset with respect to course distance. */
+    centerlineSlopeAtDistance(distanceAlongCourse: number): number {
+        let accumulatedSlope = 0;
+
+        for (const curveComponent of this.curveComponents) {
+            const amplitude = curveComponent[0];
+            const frequency = curveComponent[1];
+            const phaseRadians = curveComponent[2];
+            accumulatedSlope +=
+                amplitude * frequency * cosine(frequency * distanceAlongCourse + phaseRadians);
+        }
+
+        return accumulatedSlope;
     }
-    bend(z: number): number {
-        let s = 0;
-        for (const [a, f, p] of this.curve) s -= a * f * f * sin(f * z + p);
-        return s;
+
+    /** Returns the signed second derivative used by the ship's curve-drift response. */
+    centerlineCurvatureAtDistance(distanceAlongCourse: number): number {
+        let accumulatedCurvature = 0;
+
+        for (const curveComponent of this.curveComponents) {
+            const amplitude = curveComponent[0];
+            const frequency = curveComponent[1];
+            const phaseRadians = curveComponent[2];
+            accumulatedCurvature -=
+                amplitude *
+                frequency *
+                frequency *
+                sine(frequency * distanceAlongCourse + phaseRadians);
+        }
+
+        return accumulatedCurvature;
     }
 }
-function pseudoSeed(n: number): number {
-    return (n + 1) * 1249;
+
+function deriveCourseSeed(courseIndex: number): number {
+    return (courseIndex + 1) * COURSE_INDEX_SEED_MULTIPLIER;
 }
-function body(i: number, paint: number): Ship {
+
+function createShip(rivalIndex: number, paintColor: number): Ship {
     return {
-        z: i < 0 ? 0 : 5 + floor(i / 2) * 6,
-        x: i < 0 ? 0 : [-5, 5, -9, 9, 0][i],
-        v: 0,
-        dx: 0,
-        roll: 0,
-        y: 0,
-        tilt: 0,
-        jump: -200,
-        paint,
-        burst: 0,
-        i,
+        distanceAlongCourse: rivalIndex < 0 ? 0 : 5 + floorToInteger(rivalIndex / 2) * 6,
+        lateralPosition: rivalIndex < 0 ? 0 : rivalStartingLateralPositions[rivalIndex],
+        forwardSpeed: 0,
+        lateralVelocity: 0,
+        rollAngleRadians: 0,
+        verticalPosition: 0,
+        pitchAngleRadians: 0,
+        jumpStartDistance: -200,
+        paintColor,
+        boostDuration: 0,
+        rivalIndex,
     };
 }
-function flight(b: Ship): void {
-    const u = clamp((b.z - b.jump) / JUMP);
-    b.y = 4 * JHEIGHT * u * (1 - u);
-    b.tilt = u > 0 && u < 1 ? 0.26 * (1 - u * 2) : 0;
+
+/** Evaluates a parabolic jump from course distance, independent of frame timing. */
+function updateShipFlight(ship: Ship): void {
+    const normalizedJumpProgress = clampToRange(
+        (ship.distanceAlongCourse - ship.jumpStartDistance) / JUMP_DISTANCE,
+    );
+    ship.verticalPosition =
+        4 * JUMP_APEX_HEIGHT * normalizedJumpProgress * (1 - normalizedJumpProgress);
+    ship.pitchAngleRadians =
+        normalizedJumpProgress > 0 && normalizedJumpProgress < 1
+            ? 0.26 * (1 - normalizedJumpProgress * 2)
+            : 0;
 }
+
 class Race {
     course: Course;
-    trial: boolean;
-    endless: boolean;
-    shields: number;
+    isTimeTrial: boolean;
+    isEndlessRun: boolean;
+    remainingShields: number;
     score: number;
-    warp: number;
-    passed: number;
-    bonus: number;
+    warpDuration: number;
+    gatesPassed: number;
+    bonusPoints: number;
     ship: Ship;
-    rivals: Ship[];
-    replay: number[] | null;
-    ghost: Ship | null;
-    samples: number[];
-    time: number;
-    charge: number;
-    turbo: number;
-    hits: number;
-    combo: number;
-    recordChain: number;
-    flash: number;
-    shake: number;
-    impact: number;
-    place: number;
-    event: (event: RaceEvent) => void;
-    finished: boolean;
-    target: number;
-    distanceLeft: number;
-    draft: number;
-    topSpeed: number;
-    jumps: number;
-    speedKick: number;
-    nextBlock: number;
-    nextRamp: number;
+    rivalShips: Ship[];
+    replaySamples: number[] | null;
+    ghostShip: Ship | null;
+    recordedSamples: number[];
+    elapsedTime: number;
+    boostCharge: number;
+    boostDuration: number;
+    gateHits: number;
+    currentStreak: number;
+    bestStreak: number;
+    flashDuration: number;
+    screenShake: number;
+    impactDuration: number;
+    finishingPosition: number;
+    onEvent: (event: RaceEvent) => void;
+    isFinished: boolean;
+    nextGateIndex: number;
+    distanceRemaining: number;
+    draftStrength: number;
+    highestSpeed: number;
+    jumpCount: number;
+    speedBoostKick: number;
+    nextObstacleIndex: number;
+    nextRampIndex: number;
 
     constructor(
         course: Course,
-        trial: boolean,
-        paint: number,
-        replay: number[] | null,
-        fx: (event: RaceEvent) => void,
+        isTimeTrial: boolean,
+        paintColor: number,
+        replaySamples: number[] | null,
+        onEvent: (event: RaceEvent) => void,
     ) {
         this.course = course;
-        this.trial = trial;
-        this.endless = course.sector >= 0;
-        this.shields = 3;
+        this.isTimeTrial = isTimeTrial;
+        this.isEndlessRun = course.endlessSectorIndex >= 0;
+        this.remainingShields = 3;
         this.score = 0;
-        this.warp = 0;
-        this.passed = 0;
-        this.bonus = 0;
-        this.ship = body(-1, paint);
-        this.rivals =
-            trial || this.endless
-                ? []
-                : Array.from({ length: 5 }, (_, i) => body(i, paints[[1, 3, 2, 5, 4][i]].color));
-        this.replay = replay;
-        this.ghost = trial && replay && replay.length > 12 ? body(6, 0xbbffff) : null;
-        this.samples = [];
-        this.time = 0;
-        this.charge = 0;
-        this.turbo = 0;
-        this.hits = 0;
-        this.combo = 0;
-        this.recordChain = 0;
-        this.flash = 0;
-        this.shake = 0;
-        this.impact = 0;
-        this.place = trial || this.endless ? 1 : 6;
-        this.event = fx;
-        this.finished = false;
-        this.target = 0;
-        this.distanceLeft = course.length;
-        this.draft = 0;
-        this.topSpeed = 0;
-        this.jumps = 0;
-        this.speedKick = 0;
-        this.nextBlock = 0;
-        this.nextRamp = 0;
-        if (this.ghost) this.playGhost();
-    }
-    playGhost() {
-        const a = this.replay,
-            h = this.ghost;
-        let at = this.time * 10;
-        let j = min(floor(at), a.length / 4 - 2) * 4,
-            d = clamp(at - j / 4);
-        const val = (i: number) => mix(a[j + i], a[j + i + 4], d);
-        h.z = val(0) * 0.1;
-        h.x = val(1) * 0.01;
-        h.y = val(2) * 0.01;
-        h.roll = val(3) * 0.01;
-        h.v = 45;
-    }
-    bonk(side: number): void {
-        let b = this.ship;
-        if (this.impact > 0) return;
-        b.v = max(17, b.v * 0.58);
-        this.combo = 0;
-        this.turbo = 0;
-        this.speedKick = 0;
-        this.impact = 0.69;
-        this.shake = 1;
-        b.dx = side * 9;
-        this.event("hit");
-    }
-    ai(b: Ship, dt: number): void {
-        let c = this.course,
-            i = b.i,
-            z = b.z,
-            t = this.time;
-        let n = clamp(Math.ceil((z - 108) / c.interval), 0, c.hoops.length - 1);
-        let g = c.hoops[n],
-            from = n ? c.hoops[n - 1].x : [-4, 6, -10, 10, 1][i];
-        let u = clamp(1 - (g.z - z - (g.air ? 34 : 0)) / (c.interval - (g.air ? 34 : 0)));
-        let target =
-            mix(from, g.x, u * u * (3 - 2 * u)) + (i - 2) * 2.78 + sin(t * 1.55 + 3 * i) * 1.9;
-        let speed =
-            44.5 + 3.45 * c.id + 1.86 * i + sin(t * 0.81 + i) * 1.6 + sin(t * 0.59 + i) * 2.2;
-        if (sin(t * 1.2 + i * 3.9) > 0.67 && t > 4) {
-            speed += 7.5;
-            b.burst = 0.2;
+        this.warpDuration = 0;
+        this.gatesPassed = 0;
+        this.bonusPoints = 0;
+        this.ship = createShip(-1, paintColor);
+        this.rivalShips = [];
+
+        if (!isTimeTrial && !this.isEndlessRun) {
+            for (let rivalIndex = 0; rivalIndex < rivalPaintIndices.length; rivalIndex++) {
+                const paintIndex = rivalPaintIndices[rivalIndex];
+                this.rivalShips.push(createShip(rivalIndex, shipPaints[paintIndex].paintColor));
+            }
         }
-        b.burst = max(0, b.burst - dt);
-        b.v += clamp((speed - b.v) * 1.8, -13, 19 + i) * dt;
-        b.dx += ((target - b.x) * 10 - b.dx * 5.1) * dt;
-        b.x += b.dx * dt;
-        b.roll = clamp(-b.dx * 0.03, -0.42, 0.42);
-        b.z += b.v * dt;
-        if (g.air && z <= g.z - JUMP * 0.5 && b.z > g.z - JUMP * 0.5 && abs(g.x - b.x) < 6)
-            b.jump = g.z - JUMP * 0.5;
-        flight(b);
+
+        this.replaySamples = replaySamples;
+        this.ghostShip =
+            isTimeTrial && replaySamples && replaySamples.length > 12
+                ? createShip(6, 0xbbffff)
+                : null;
+        this.recordedSamples = [];
+        this.elapsedTime = 0;
+        this.boostCharge = 0;
+        this.boostDuration = 0;
+        this.gateHits = 0;
+        this.currentStreak = 0;
+        this.bestStreak = 0;
+        this.flashDuration = 0;
+        this.screenShake = 0;
+        this.impactDuration = 0;
+        this.finishingPosition = isTimeTrial || this.isEndlessRun ? 1 : 6;
+        this.onEvent = onEvent;
+        this.isFinished = false;
+        this.nextGateIndex = 0;
+        this.distanceRemaining = course.courseLength;
+        this.draftStrength = 0;
+        this.highestSpeed = 0;
+        this.jumpCount = 0;
+        this.speedBoostKick = 0;
+        this.nextObstacleIndex = 0;
+        this.nextRampIndex = 0;
+
+        if (this.ghostShip) this.updateGhostShipFromReplay();
     }
-    tick(dt: number, input: number, boost: boolean): void {
-        if (this.finished) return;
-        const b = this.ship,
-            c = this.course;
-        this.time += dt;
-        this.warp = max(0, this.warp - dt);
-        this.impact = max(0, this.impact - dt);
-        this.shake *= exp(-5 * dt);
-        this.flash *= exp(-3.7 * dt);
-        for (let other of this.rivals) this.ai(other, dt);
-        if (this.ghost) this.playGhost();
-        const drafting = this.rivals.some(
-            (o) => o.z > b.z + 3 && o.z < b.z + 21 && abs(o.x - b.x) < 2.6 && abs(o.y - b.y) < 3,
+
+    updateGhostShipFromReplay(): void {
+        const replaySamples = this.replaySamples;
+        const ghostShip = this.ghostShip;
+        if (!replaySamples || !ghostShip) return;
+        const availableReplaySamples: number[] = replaySamples;
+
+        const samplePosition = this.elapsedTime * 10;
+        const firstSampleOffset =
+            minimum(floorToInteger(samplePosition), availableReplaySamples.length / 4 - 2) * 4;
+        const interpolationAmount = clampToRange(samplePosition - firstSampleOffset / 4);
+
+        // Replay samples are packed as distance, lateral position, height, and roll.
+        function interpolateReplayComponent(componentOffset: number): number {
+            return interpolateLinearly(
+                availableReplaySamples[firstSampleOffset + componentOffset],
+                availableReplaySamples[firstSampleOffset + componentOffset + 4],
+                interpolationAmount,
+            );
+        }
+
+        ghostShip.distanceAlongCourse = interpolateReplayComponent(0) * 0.1;
+        ghostShip.lateralPosition = interpolateReplayComponent(1) * 0.01;
+        ghostShip.verticalPosition = interpolateReplayComponent(2) * 0.01;
+        ghostShip.rollAngleRadians = interpolateReplayComponent(3) * 0.01;
+        ghostShip.forwardSpeed = 45;
+    }
+
+    applyCollisionImpact(collisionDirection: number): void {
+        const playerShip = this.ship;
+        if (this.impactDuration > 0) return;
+
+        playerShip.forwardSpeed = maximum(17, playerShip.forwardSpeed * 0.58);
+        this.currentStreak = 0;
+        this.boostDuration = 0;
+        this.speedBoostKick = 0;
+        this.impactDuration = 0.69;
+        this.screenShake = 1;
+        playerShip.lateralVelocity = collisionDirection * 9;
+        this.onEvent("hit");
+    }
+
+    updateRivalShip(rivalShip: Ship, deltaTimeSeconds: number): void {
+        const course = this.course;
+        const rivalIndex = rivalShip.rivalIndex;
+        const courseDistanceBeforeUpdate = rivalShip.distanceAlongCourse;
+        const elapsedTime = this.elapsedTime;
+        const nextGateIndex = clampToRange(
+            Math.ceil((courseDistanceBeforeUpdate - FIRST_GATE_DISTANCE) / course.gateSpacing),
+            0,
+            course.gates.length - 1,
         );
-        this.draft = clamp(this.draft + dt * (drafting ? 2 : -4));
-        if (drafting) this.charge += dt * 27;
-        this.turbo = max(0, this.turbo - dt);
-        if (this.turbo === 0 && this.charge >= 99.99 && boost) {
-            this.turbo = 2.55;
-            this.charge = 0;
-            this.event("boost");
-            this.flash = 0.85;
+        const targetGate = course.gates[nextGateIndex];
+        const previousGateLateralPosition =
+            nextGateIndex > 0
+                ? course.gates[nextGateIndex - 1].lateralPosition
+                : rivalPreferredGatePositions[rivalIndex];
+        const aerialApproachDistance = targetGate.isAerial ? AERIAL_GATE_APPROACH_DISTANCE : 0;
+        const normalizedGateProgress = clampToRange(
+            1 -
+                (targetGate.distanceAlongCourse -
+                    courseDistanceBeforeUpdate -
+                    aerialApproachDistance) /
+                    (course.gateSpacing - aerialApproachDistance),
+        );
+        const smoothedGateProgress =
+            normalizedGateProgress * normalizedGateProgress * (3 - 2 * normalizedGateProgress);
+        const targetLateralPosition =
+            interpolateLinearly(
+                previousGateLateralPosition,
+                targetGate.lateralPosition,
+                smoothedGateProgress,
+            ) +
+            (rivalIndex - 2) * 2.78 +
+            sine(elapsedTime * 1.55 + 3 * rivalIndex) * 1.9;
+        let targetForwardSpeed =
+            44.5 +
+            3.45 * course.courseIndex +
+            1.86 * rivalIndex +
+            sine(elapsedTime * 0.81 + rivalIndex) * 1.6 +
+            sine(elapsedTime * 0.59 + rivalIndex) * 2.2;
+
+        if (sine(elapsedTime * 1.2 + rivalIndex * 3.9) > 0.67 && elapsedTime > 4) {
+            targetForwardSpeed += 7.5;
+            rivalShip.boostDuration = 0.2;
         }
-        b.burst = this.turbo;
-        this.speedKick = max(0, this.speedKick - 3.8 * dt);
-        let top =
+
+        rivalShip.boostDuration = maximum(0, rivalShip.boostDuration - deltaTimeSeconds);
+        rivalShip.forwardSpeed +=
+            clampToRange(
+                (targetForwardSpeed - rivalShip.forwardSpeed) * 1.8,
+                -13,
+                19 + rivalIndex,
+            ) * deltaTimeSeconds;
+        rivalShip.lateralVelocity +=
+            ((targetLateralPosition - rivalShip.lateralPosition) * 10 -
+                rivalShip.lateralVelocity * 5.1) *
+            deltaTimeSeconds;
+        rivalShip.lateralPosition += rivalShip.lateralVelocity * deltaTimeSeconds;
+        rivalShip.rollAngleRadians = clampToRange(-rivalShip.lateralVelocity * 0.03, -0.42, 0.42);
+        rivalShip.distanceAlongCourse += rivalShip.forwardSpeed * deltaTimeSeconds;
+
+        if (
+            targetGate.isAerial &&
+            courseDistanceBeforeUpdate <= targetGate.distanceAlongCourse - JUMP_DISTANCE * 0.5 &&
+            rivalShip.distanceAlongCourse > targetGate.distanceAlongCourse - JUMP_DISTANCE * 0.5 &&
+            absoluteValue(targetGate.lateralPosition - rivalShip.lateralPosition) < 6
+        ) {
+            rivalShip.jumpStartDistance = targetGate.distanceAlongCourse - JUMP_DISTANCE * 0.5;
+        }
+
+        updateShipFlight(rivalShip);
+    }
+
+    advanceSimulation(deltaTimeSeconds: number, steeringInput: number, shouldBoost: boolean): void {
+        if (this.isFinished) return;
+
+        const playerShip = this.ship;
+        const course = this.course;
+        this.elapsedTime += deltaTimeSeconds;
+        this.warpDuration = maximum(0, this.warpDuration - deltaTimeSeconds);
+        this.impactDuration = maximum(0, this.impactDuration - deltaTimeSeconds);
+        this.screenShake *= exponential(-5 * deltaTimeSeconds);
+        this.flashDuration *= exponential(-3.7 * deltaTimeSeconds);
+
+        for (const rivalShip of this.rivalShips) {
+            this.updateRivalShip(rivalShip, deltaTimeSeconds);
+        }
+        if (this.ghostShip) this.updateGhostShipFromReplay();
+
+        let isDrafting = false;
+        for (const rivalShip of this.rivalShips) {
+            if (
+                rivalShip.distanceAlongCourse > playerShip.distanceAlongCourse + 3 &&
+                rivalShip.distanceAlongCourse < playerShip.distanceAlongCourse + 21 &&
+                absoluteValue(rivalShip.lateralPosition - playerShip.lateralPosition) < 2.6 &&
+                absoluteValue(rivalShip.verticalPosition - playerShip.verticalPosition) < 3
+            ) {
+                isDrafting = true;
+                break;
+            }
+        }
+
+        this.draftStrength = clampToRange(
+            this.draftStrength + deltaTimeSeconds * (isDrafting ? 2 : -4),
+        );
+        if (isDrafting) this.boostCharge += deltaTimeSeconds * 27;
+        this.boostDuration = maximum(0, this.boostDuration - deltaTimeSeconds);
+
+        if (this.boostDuration === 0 && this.boostCharge >= 99.99 && shouldBoost) {
+            this.boostDuration = 2.55;
+            this.boostCharge = 0;
+            this.onEvent("boost");
+            this.flashDuration = 0.85;
+        }
+
+        playerShip.boostDuration = this.boostDuration;
+        this.speedBoostKick = maximum(0, this.speedBoostKick - 3.8 * deltaTimeSeconds);
+
+        const targetTopSpeed =
             44 +
-            (this.endless ? min(c.sector * 2.1, 16) : 0) +
-            min(this.combo, 7) * 0.95 +
-            this.speedKick +
-            (this.turbo > 0 ? 22 : 0) +
-            this.draft * 4 +
-            (b.y > 0 ? 4 : 0);
-        b.v += clamp((top - b.v) * 2.6, -20, this.turbo > 0 ? 45 : 21) * dt;
-        const before = b.z;
-        b.z += b.v * dt;
-        const push = c.bend(b.z) * b.v * b.v * (0.19 + c.id * 0.036);
-        const response = input === 0 ? 9 : 6.1;
-        b.dx +=
-            (input * 18.9 * (b.y > 0 ? 0.84 : 1) - b.dx) * (1 - exp(-response * dt)) - push * dt;
-        b.x += b.dx * dt;
-        b.roll = mix(b.roll, clamp(-b.dx * 0.022 - push * 0.01, -0.53, 0.53), 1 - exp(-8 * dt));
-        if (abs(b.x) > 19.7) {
-            const side = Math.sign(b.x);
-            b.x = side * 19.55;
-            if (b.dx * side > 3.5) this.bonk(-side);
-            b.dx = -side * 4;
+            (this.isEndlessRun ? minimum(course.endlessSectorIndex * 2.1, 16) : 0) +
+            minimum(this.currentStreak, 7) * 0.95 +
+            this.speedBoostKick +
+            (this.boostDuration > 0 ? 22 : 0) +
+            this.draftStrength * 4 +
+            (playerShip.verticalPosition > 0 ? 4 : 0);
+        playerShip.forwardSpeed +=
+            clampToRange(
+                (targetTopSpeed - playerShip.forwardSpeed) * 2.6,
+                -20,
+                this.boostDuration > 0 ? 45 : 21,
+            ) * deltaTimeSeconds;
+
+        const distanceBeforeUpdate = playerShip.distanceAlongCourse;
+        playerShip.distanceAlongCourse += playerShip.forwardSpeed * deltaTimeSeconds;
+        const curvatureForce =
+            course.centerlineCurvatureAtDistance(playerShip.distanceAlongCourse) *
+            playerShip.forwardSpeed *
+            playerShip.forwardSpeed *
+            (0.19 + course.courseIndex * 0.036);
+        const steeringResponseRate = steeringInput === 0 ? 9 : 6.1;
+        playerShip.lateralVelocity +=
+            (steeringInput * 18.9 * (playerShip.verticalPosition > 0 ? 0.84 : 1) -
+                playerShip.lateralVelocity) *
+                (1 - exponential(-steeringResponseRate * deltaTimeSeconds)) -
+            curvatureForce * deltaTimeSeconds;
+        playerShip.lateralPosition += playerShip.lateralVelocity * deltaTimeSeconds;
+        playerShip.rollAngleRadians = interpolateLinearly(
+            playerShip.rollAngleRadians,
+            clampToRange(-playerShip.lateralVelocity * 0.022 - curvatureForce * 0.01, -0.53, 0.53),
+            1 - exponential(-8 * deltaTimeSeconds),
+        );
+
+        if (absoluteValue(playerShip.lateralPosition) > 19.7) {
+            const courseEdgeSide = Math.sign(playerShip.lateralPosition);
+            playerShip.lateralPosition = courseEdgeSide * 19.55;
+            if (playerShip.lateralVelocity * courseEdgeSide > 3.5) {
+                this.applyCollisionImpact(-courseEdgeSide);
+            }
+            playerShip.lateralVelocity = -courseEdgeSide * 4;
         }
-        let ramp = c.ramps[this.nextRamp];
-        if (ramp && b.z >= ramp.z) {
-            this.nextRamp++;
-            if (abs(ramp.x - b.x) < 6.4) {
-                b.jump = ramp.z;
-                this.jumps++;
-                this.speedKick = 11;
-                this.event("jump");
-                this.charge += 18;
+
+        const nextJumpRamp = course.jumpRamps[this.nextRampIndex];
+        if (nextJumpRamp && playerShip.distanceAlongCourse >= nextJumpRamp.distanceAlongCourse) {
+            this.nextRampIndex++;
+            if (absoluteValue(nextJumpRamp.lateralPosition - playerShip.lateralPosition) < 6.4) {
+                playerShip.jumpStartDistance = nextJumpRamp.distanceAlongCourse;
+                this.jumpCount++;
+                this.speedBoostKick = 11;
+                this.onEvent("jump");
+                this.boostCharge += 18;
             }
         }
-        let was = b.y;
-        flight(b);
-        if (was > 0 && b.y === 0) {
-            this.shake = 0.47;
-            this.event("land");
+
+        const verticalPositionBeforeFlight = playerShip.verticalPosition;
+        updateShipFlight(playerShip);
+        if (verticalPositionBeforeFlight > 0 && playerShip.verticalPosition === 0) {
+            this.screenShake = 0.47;
+            this.onEvent("land");
         }
-        let g = c.hoops[this.target];
-        if (g && b.z >= g.z) {
-            ++this.target;
-            const delta = abs(b.x - g.x);
-            if (delta <= 7.25 && abs(b.y + 1.1 - g.h) < 4.2) {
-                let perfect = delta < 2.85;
-                ++this.hits;
-                ++this.combo;
-                this.recordChain = max(this.recordChain, this.combo);
-                this.charge += g.air ? 70 : perfect ? 53 : 37;
-                this.speedKick = g.air ? 15 : perfect ? 9 : 6;
-                this.flash = 0.6;
-                this.bonus = (g.air ? 200 : perfect ? 150 : 100) * (this.turbo > 0 ? 2 : 1);
-                this.score += this.bonus;
-                this.event(g.air ? "air" : perfect ? "perfect" : "gate");
+
+        const targetGate = course.gates[this.nextGateIndex];
+        if (targetGate && playerShip.distanceAlongCourse >= targetGate.distanceAlongCourse) {
+            this.nextGateIndex++;
+            const lateralDistanceFromGate = absoluteValue(
+                playerShip.lateralPosition - targetGate.lateralPosition,
+            );
+
+            if (
+                lateralDistanceFromGate <= MAXIMUM_GATE_LATERAL_ERROR &&
+                absoluteValue(playerShip.verticalPosition + 1.1 - targetGate.centerHeight) <
+                    MAXIMUM_GATE_VERTICAL_ERROR
+            ) {
+                const isPerfectGatePass = lateralDistanceFromGate < PERFECT_GATE_LATERAL_ERROR;
+                this.gateHits++;
+                this.currentStreak++;
+                this.bestStreak = maximum(this.bestStreak, this.currentStreak);
+                let chargeEarned = 37;
+                let speedBoostKick = 6;
+                let baseBonusPoints = 100;
+                let gateEvent: RaceEvent = "gate";
+
+                if (targetGate.isAerial) {
+                    chargeEarned = 70;
+                    speedBoostKick = 15;
+                    baseBonusPoints = 200;
+                    gateEvent = "air";
+                } else if (isPerfectGatePass) {
+                    chargeEarned = 53;
+                    speedBoostKick = 9;
+                    baseBonusPoints = 150;
+                    gateEvent = "perfect";
+                }
+
+                this.boostCharge += chargeEarned;
+                this.speedBoostKick = speedBoostKick;
+                this.flashDuration = 0.6;
+                const activeBoostMultiplier = this.boostDuration > 0 ? 2 : 1;
+                this.bonusPoints = baseBonusPoints * activeBoostMultiplier;
+                this.score += this.bonusPoints;
+                this.onEvent(gateEvent);
             } else {
-                this.combo = 0;
-                this.event("miss");
-                if (this.endless && --this.shields === 0) this.finished = true;
+                this.currentStreak = 0;
+                this.onEvent("miss");
+                if (this.isEndlessRun && --this.remainingShields === 0) {
+                    this.isFinished = true;
+                }
             }
         }
-        while (c.blocks[this.nextBlock] && b.z > c.blocks[this.nextBlock].z) {
-            let block = c.blocks[this.nextBlock++];
-            if (b.y < 2.4 && abs(b.x - block.x) < 3.65) this.bonk(b.x > block.x ? 1 : -1);
-        }
-        this.charge = clamp(this.charge, 0, 100);
-        this.topSpeed = max(this.topSpeed, b.v);
-        this.place = 1 + this.rivals.filter((o) => o.z > b.z).length;
-        this.distanceLeft = c.length - b.z;
-        if (this.endless) {
-            if (b.z > c.length - 75 && !this.finished) {
-                this.passed += c.gates;
-                this.shields = min(3, this.shields + 1);
-                this.course = new Course(
-                    (c.id + 1) % 3,
-                    c.sector + 1,
-                    (c.seed + 178709) % 4294967296,
+
+        while (
+            course.obstacles[this.nextObstacleIndex] &&
+            playerShip.distanceAlongCourse >
+                course.obstacles[this.nextObstacleIndex].distanceAlongCourse
+        ) {
+            const obstacle = course.obstacles[this.nextObstacleIndex++];
+            if (
+                playerShip.verticalPosition < MAXIMUM_OBSTACLE_VERTICAL_POSITION &&
+                absoluteValue(playerShip.lateralPosition - obstacle.lateralPosition) <
+                    MAXIMUM_OBSTACLE_LATERAL_ERROR
+            ) {
+                this.applyCollisionImpact(
+                    playerShip.lateralPosition > obstacle.lateralPosition ? 1 : -1,
                 );
-                this.target = 0;
-                this.nextBlock = 0;
-                this.nextRamp = 0;
-                this.warp = 0.87;
-                b.jump = -200;
-                b.z = 0;
-                b.x *= 0.16;
-                b.y = 0;
-                b.dx = 0;
-                b.roll = 0;
-                this.event("warp");
+            }
+        }
+
+        this.boostCharge = clampToRange(this.boostCharge, 0, 100);
+        this.highestSpeed = maximum(this.highestSpeed, playerShip.forwardSpeed);
+
+        let rivalsAheadCount = 0;
+        for (const rivalShip of this.rivalShips) {
+            if (rivalShip.distanceAlongCourse > playerShip.distanceAlongCourse) {
+                rivalsAheadCount++;
+            }
+        }
+        this.finishingPosition = 1 + rivalsAheadCount;
+        this.distanceRemaining = course.courseLength - playerShip.distanceAlongCourse;
+
+        if (this.isEndlessRun) {
+            if (
+                playerShip.distanceAlongCourse >
+                    course.courseLength - ENDLESS_COURSE_WRAP_DISTANCE &&
+                !this.isFinished
+            ) {
+                this.gatesPassed += course.gateCount;
+                this.remainingShields = minimum(3, this.remainingShields + 1);
+                this.course = new Course(
+                    (course.courseIndex + 1) % 3,
+                    course.endlessSectorIndex + 1,
+                    (course.courseSeed + COURSE_SEED_STEP_PER_SECTOR) % UINT32_RANGE,
+                );
+                this.nextGateIndex = 0;
+                this.nextObstacleIndex = 0;
+                this.nextRampIndex = 0;
+                this.warpDuration = 0.87;
+                playerShip.jumpStartDistance = -200;
+                playerShip.distanceAlongCourse = 0;
+                playerShip.lateralPosition *= 0.16;
+                playerShip.verticalPosition = 0;
+                playerShip.lateralVelocity = 0;
+                playerShip.rollAngleRadians = 0;
+                this.onEvent("warp");
             }
             return;
         }
-        if (this.distanceLeft <= 0) {
-            this.time -= max(0, (b.z - c.length) / (b.z - before)) * dt;
-            b.z = c.length;
-            this.finished = true;
+
+        if (this.distanceRemaining <= 0) {
+            this.elapsedTime -=
+                maximum(
+                    0,
+                    (playerShip.distanceAlongCourse - course.courseLength) /
+                        (playerShip.distanceAlongCourse - distanceBeforeUpdate),
+                ) * deltaTimeSeconds;
+            playerShip.distanceAlongCourse = course.courseLength;
+            this.isFinished = true;
         }
-        if (this.samples.length / 4 <= this.time * 10 || this.finished)
-            this.samples.push(
-                round(b.z * 10),
-                round(b.x * 100),
-                round(b.y * 100),
-                round(b.roll * 100),
+
+        if (this.recordedSamples.length / 4 <= this.elapsedTime * 10 || this.isFinished) {
+            this.recordedSamples.push(
+                roundToNearestInteger(playerShip.distanceAlongCourse * 10),
+                roundToNearestInteger(playerShip.lateralPosition * 100),
+                roundToNearestInteger(playerShip.verticalPosition * 100),
+                roundToNearestInteger(playerShip.rollAngleRadians * 100),
             );
+        }
     }
 }
 
-export { Course, Race, body, names, paints, randomSource, rankString, timeString, tracks, wave };
-export type { Hoop, Marker, RaceEvent, Ship, TrackDefinition };
+export {
+    calculateWaterWaveHeight,
+    Course,
+    createSeededRandomGenerator,
+    createShip,
+    formatOrdinalRank,
+    formatRaceTime,
+    Race,
+    rivalNames,
+    shipPaints,
+    courseDefinitions,
+};
+export type {
+    CourseCurveComponent,
+    CourseDefinition,
+    CourseDifficulty,
+    CourseMarker,
+    CourseObstacle,
+    Gate,
+    JumpRamp,
+    RaceEvent,
+    Ship,
+    ShipPaint,
+};
