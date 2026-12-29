@@ -54,7 +54,7 @@ The production build uses `vite-plugin-singlefile`: JavaScript and CSS are inlin
 
 - `src/race.ts` — course generation and race simulation.
 - `src/graphics.ts` — WebGL scene renderer.
-- `src/lite.ts` — Canvas renderer fallback.
+- `src/software-renderer.ts` — Canvas renderer fallback.
 - `src/effects.ts` — visual effects and synthesized Web Audio.
 - `src/game.ts` — input, menu, HUD, modes, and browser-local saves.
 - `src/ui.css` and `src/assets/` — responsive interface and visual assets.
