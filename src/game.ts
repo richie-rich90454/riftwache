@@ -29,7 +29,7 @@ const ui = Object.fromEntries($all("[id]").map((el) => [el.id, el])) as Record<
     string,
     HTMLElement & { disabled?: boolean }
 >;
-const symbol = (id: string): string => '<svg aria-hidden="true"><use href="#' + id + '"/></svg>';
+const symbol = (id: string): string => '<span class="icon ' + id + '" aria-hidden="true"></span>';
 const touch = () => matchMedia("(pointer:coarse)").matches || innerWidth <= 780;
 const calm = matchMedia("(prefers-reduced-motion:reduce)").matches;
 let memory: SaveData = {},
