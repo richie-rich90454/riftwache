@@ -4,7 +4,7 @@ Thanks for taking an interest in Riftwache. This is a small, single-player brows
 
 ## Before you start
 
-The repository currently has no license. That means the source and artwork do not carry an open-source reuse grant. Until the maintainer chooses a license and contribution terms, please open an issue or ask before submitting copied, adapted, or substantial code. Do not assume a pull request grants permission to reuse the project.
+Riftwache is licensed under the MIT License; see [LICENSE](LICENSE). Before submitting a contribution, make sure you have the right to provide it under that license. Identify any third-party code or assets and their license terms, and do not include material you cannot contribute.
 
 For a larger feature, open a feature request first so the intended behavior and scope can be discussed. Small fixes and documentation corrections can go directly to a pull request.
 
