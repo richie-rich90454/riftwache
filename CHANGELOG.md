@@ -2,6 +2,12 @@
 
 This file records user-facing changes for tagged releases. The first release is `v1.0.0`.
 
+## Unreleased
+
+### Added
+
+- Added the MIT License to `main` after the `v1.0.0` release.
+
 ## [1.0.0] - 2026-12-29
 
 ### Added
