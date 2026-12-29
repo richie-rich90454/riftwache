@@ -65,7 +65,6 @@ The production build uses `vite-plugin-singlefile`: JavaScript and CSS are inlin
 
 See [CONTRIBUTING.md](CONTRIBUTING.md), [SUPPORT.md](SUPPORT.md), and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Use the repository issue forms for bugs, feature ideas, documentation, or questions. Report security concerns using the private path described in [SECURITY.md](SECURITY.md); do not post vulnerability details publicly.
 
-The [discoverability audit](DISCOVERABILITY_AUDIT.md), [SEO strategy](SEO_STRATEGY.md), [community health audit](COMMUNITY_HEALTH_AUDIT.md), [competitive analysis](COMPETITIVE_ANALYSIS.md), and [growth roadmap](GROWTH_ROADMAP.md) describe current evidence and outstanding maintainer actions.
 
 ## License
 
