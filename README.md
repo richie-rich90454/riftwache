@@ -1,74 +1,72 @@
 # Riftwache
 
-A single-player hydrofoil racer for desktop and mobile browsers. The craft accelerates automatically. Steer through glowing gates, follow a rival to charge your boost, and center on gold ramps to reach sky gates.
+**Single-player sci-fi hydrofoil racing in your browser.** Skim alien seas, chase a local ghost, and launch off gold ramps toward the finish.
+
+![Riftwache social preview artwork: a yellow hydrofoil racing through an alien ocean under the Riftwache title](public/social-preview.jpg)
 
 ## Play
 
+[Open the Riftwache browser game](https://richie-rich90454.github.io/riftwache/). This is the expected GitHub Pages project URL; the maintainer still needs to confirm the live Pages deployment and source setting.
+
+The game is designed for desktop and mobile browsers. Race records, settings, and time-trial ghosts stay in local browser storage on the current device and origin.
+
+## Modes and controls
+
+- **Fleet race:** race five rival pilots through the course.
+- **Time trial:** set a course time and chase a translucent replay of your fastest run.
+- **Rift run:** keep your shields while scoring through gates, ramps, and portals.
+
 | Action | Keyboard | Touch or mouse |
 | --- | --- | --- |
-| Steer | A and D or left and right arrows | Drag sideways or hold a steering button on touchscreens |
-| Boost | Space or Shift | Hold the lightning button on touchscreens |
+| Steer | A/D or left/right arrows | Drag sideways or hold a steering button |
+| Boost | Space or Shift | Hold the lightning button |
 | Pause or resume | Escape or P | Use the pause button, then Resume |
 | Mute | M | Use the sound button on the main menu or pause screen |
-| Full screen | F | Use the full screen button where the browser supports it |
+| Full screen | F | Use the full-screen button where supported |
 
-Use the course thumbnail or mode selector to switch between three formats.
+Choose a course from the thumbnail and choose a mode with the mode selector. The hangar lets you change the craft's paint.
 
-- **Fleet race** pits you against five pilots. Blue rings add speed and charge. Passing close to the middle adds extra charge. Red barriers and hard impacts with the course edge break your streak.
-- **Time trial** saves your fastest ghost for each course. The distance at the top left tells you how far ahead or behind you are.
-- **Rift run** starts with three shields. Each missed gate costs one. A portal changes the sea and restores one shield, up to three. Gates score 100 points, center hits score 150, and sky gates score 200. A boost doubles these points.
+## Build and run
 
-Choose a paint finish in the hangar. Finish a race or trial, collect 15 gates in a single run, and win a fleet race to unlock three extra paints. Records, replays, and colors stay in browser storage on that device and origin.
-
-## Development
-
-Use Node.js 20.19 or newer, or 22.12 or newer.
+Requirements: Node.js 20.19 or newer, or 22.12 or newer, and npm.
 
 ```sh
+git clone https://github.com/richie-rich90454/riftwache.git
+cd riftwache
 npm ci
 npm run dev
 ```
 
-Vite serves the game locally and builds the static site into `dist`.
+Vite prints the local URL. Use a local HTTP server; browser module loading does not work reliably from `file://`.
 
 ```sh
-npm run build
-npm run preview
 npm run typecheck
-npm run format
-npm run format:check
 npm test
+npm run build
+npm run format:check
 ```
 
-Run `npm run pack` to create a portable `Riftwache.html` file in the repository root. It embeds the built JavaScript, styles, and images so it can be opened directly in a modern browser.
+The production build uses `vite-plugin-singlefile`: JavaScript and CSS are inlined in `dist/index.html`; SVG files and the public search/social assets remain separate. The Vite base is `./`, so the page's relative resources work at the GitHub Pages project path.
 
-## GitHub Pages
-
-The workflow in `.github/workflows/deploy.yml` builds and deploys `dist` whenever `main` is updated. After creating and pushing the repository, set the Pages build and deployment source to **GitHub Actions** in the repository settings. The Vite base is `./`, so the built files work at a domain root or a repository subpath without baking in a repository name.
+`npm run pack` writes `Riftwache.html` in the repository root and copies the external SVG files beside it. Keep those SVGs with the HTML when moving the packed game.
 
 ## Project structure
 
-```text
-.
-├── .github/workflows/deploy.yml
-├── index.html
-├── scripts/
-│   ├── pack.ts
-│   └── test.ts
-├── src/
-│   ├── assets/
-│   ├── effects.ts
-│   ├── game.ts
-│   ├── graphics.ts
-│   ├── lite.ts
-│   ├── main.ts
-│   ├── math.ts
-│   ├── race.ts
-│   └── ui.css
-├── package.json
-├── tsconfig.json
-├── vite.config.ts
-└── .oxfmtrc.json
-```
+- `src/race.ts` — course generation and race simulation.
+- `src/graphics.ts` — WebGL scene renderer.
+- `src/lite.ts` — Canvas renderer fallback.
+- `src/effects.ts` — visual effects and synthesized Web Audio.
+- `src/game.ts` — input, menu, HUD, modes, and browser-local saves.
+- `src/ui.css` and `src/assets/` — responsive interface and visual assets.
+- `scripts/test.ts` — simulation checks; `scripts/pack.ts` — portable HTML packaging.
+- `.github/workflows/deploy.yml` — pull-request checks and Pages deployment.
 
-`race.ts` contains the simulation and course generator. `graphics.ts` renders the WebGL scene, while `lite.ts` provides a Canvas fallback. `effects.ts` handles wake particles, engine plumes, and Web Audio. `game.ts` connects input, menus, HUD, race states, and browser storage.
+## Contributing and support
+
+See [CONTRIBUTING.md](CONTRIBUTING.md), [SUPPORT.md](SUPPORT.md), and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Use the repository issue forms for bugs, feature ideas, documentation, or questions. Report security concerns using the private path described in [SECURITY.md](SECURITY.md); do not post vulnerability details publicly.
+
+The [discoverability audit](DISCOVERABILITY_AUDIT.md), [SEO strategy](SEO_STRATEGY.md), [community health audit](COMMUNITY_HEALTH_AUDIT.md), [competitive analysis](COMPETITIVE_ANALYSIS.md), and [growth roadmap](GROWTH_ROADMAP.md) describe current evidence and outstanding maintainer actions.
+
+## License
+
+No license is currently included. The source and artwork are not granted an open-source reuse license. The maintainer needs to choose a license before others can rely on permission to reuse or redistribute the project.
