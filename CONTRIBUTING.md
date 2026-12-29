@@ -24,7 +24,7 @@ Open the local URL printed by Vite. The game uses browser APIs and should be ser
 ## Project map
 
 - `src/race.ts` contains race simulation and course generation.
-- `src/graphics.ts` draws the WebGL scene; `src/lite.ts` provides a Canvas fallback.
+- `src/graphics.ts` draws the WebGL scene; `src/software-renderer.ts` provides a Canvas fallback.
 - `src/effects.ts` contains visual effects and Web Audio synthesis.
 - `src/game.ts` connects input, menus, HUD, race state, and browser storage.
 - `src/ui.css` contains the interface styles; `src/assets/` contains game artwork and SVG icons.
@@ -32,16 +32,17 @@ Open the local URL printed by Vite. The game uses browser APIs and should be ser
 
 ## Checks
 
-Run the checks that match your change before opening a pull request:
+See [STYLE_GUIDE.md](STYLE_GUIDE.md) for source naming and implementation conventions. Run the checks that match your change before opening a pull request:
 
 ```sh
 npm run typecheck
+npm run lint
 npm test
 npm run build
 npm run format:check
 ```
 
-Use `npm run format` to apply the repository's Oxfmt formatting. There is no separate ESLint command in this repository. For visual changes, check a desktop and narrow mobile viewport; for controls or race logic, try the affected input and game mode in the browser.
+Use `npm run format` to apply the repository's Oxfmt formatting. `npm run lint` checks first-party TypeScript for arrow functions, anonymous function expressions, explicit `any`, and single-letter bindings. The strict TypeScript check also reports unused declarations. For visual changes, check a desktop and narrow mobile viewport; for controls or race logic, try the affected input and game mode in the browser.
 
 ## Pull requests
 
