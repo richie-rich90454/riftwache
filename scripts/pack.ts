@@ -1,5 +1,5 @@
-import { copyFileSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, extname, join, resolve } from "node:path";
+import { readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "vite";
 
@@ -26,15 +26,6 @@ async function buildAndWritePortableHtml(): Promise<void> {
     const outputHtmlPath = getOutputHtmlPath();
     const htmlDocument = readUtf8File(join(distributionDirectory, "index.html"));
     writeFileSync(outputHtmlPath, htmlDocument, "utf8");
-
-    for (const assetFileName of readdirSync(distributionDirectory)) {
-        if (extname(assetFileName) === ".svg") {
-            copyFileSync(
-                join(distributionDirectory, assetFileName),
-                join(dirname(outputHtmlPath), assetFileName),
-            );
-        }
-    }
 
     console.log(`Wrote ${outputHtmlPath}`);
 }
