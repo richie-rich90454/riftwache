@@ -6,7 +6,7 @@ This file records user-facing changes. The local repository has no version tags 
 
 ### Added
 
-- External SVG logo, favicon, and icon files alongside a single-file JavaScript and CSS build.
+- SVG logo, favicon, icons, and game artwork embedded into the single-file production page; source SVGs remain discrete files.
 - GitHub Pages pull-request build checks and deployment workflow.
 - Search metadata, a one-page sitemap, and a prepared social preview image.
 - Contribution, support, security, citation, and issue-reporting guidance.
