@@ -1,164 +1,392 @@
-import { Course, randomSource, tracks, wave } from "./race.ts";
+import { Course, createSeededRandomGenerator, calculateWaterWaveHeight } from "./race.ts";
 import type { Race, Ship } from "./race.ts";
-import { abs, atan2, clamp, cos, floor, max, min, mix, PI, round, sin, sqrt, TAU } from "./math.ts";
+import {
+    absoluteValue,
+    arctangent2,
+    clampToRange,
+    cosine,
+    floorToInteger,
+    maximum,
+    minimum,
+    PI_RADIANS,
+    roundToNearestInteger,
+    sine,
+    squareRoot,
+    FULL_TURN_RADIANS,
+} from "./math.ts";
 
 // All model geometry is authored in metres. The track runs along positive Z.
-type Vec3 = [number, number, number];
-type Mesh = { v: WebGLVertexArrayObject | null; b: WebGLBuffer | null; count: number };
-type Program = { program: WebGLProgram | null; [uniform: string]: any };
-export type RenderItem = {
-    o: Ship;
-    x: number;
-    y: number;
-    z: number;
-    yaw: number;
-    roll: number;
-    size: number;
+type Vector3 = [firstComponent: number, secondComponent: number, thirdComponent: number];
+type Mesh = {
+    vertexArray: WebGLVertexArrayObject | null;
+    vertexBuffer: WebGLBuffer | null;
+    vertexCount: number;
 };
-
-const rgb = (k: number): Vec3 => [((k >> 16) & 255) / 255, ((k >> 8) & 255) / 255, (k & 255) / 255];
-const tint = (k: number, f: number): Vec3 => rgb(k).map((v) => min(1, v * f)) as Vec3;
-const vecSub = (a: number[], b: number[]): number[] => a.map((x, i) => x - b[i]);
-const cross = (a: number[], b: number[]): Vec3 => [
-    a[1] * b[2] - a[2] * b[1],
-    a[2] * b[0] - a[0] * b[2],
-    a[0] * b[1] - a[1] * b[0],
+type WebGLProgramInfo = {
+    program: WebGLProgram;
+    uniformLocations: Map<string, WebGLUniformLocation | null>;
+};
+type SceneRenderOperation = {
+    ship: Ship;
+    worldPositionX: number;
+    worldPositionY: number;
+    worldPositionZ: number;
+    yawAngleRadians: number;
+    rollAngleRadians: number;
+    modelScale: number;
+};
+type HullSection = [
+    longitudinalPosition: number,
+    halfWidth: number,
+    verticalCenter: number,
+    lowerDepth: number,
+    upperHeight: number,
 ];
-function normal(a: number[], b: number[], c: number[]): Vec3 {
-    let k = cross(vecSub(b, a), vecSub(c, a));
-    let l = Math.hypot(...k) || 1;
-    return k.map((v) => v / l) as Vec3;
-}
-const steel = 0xc0d1dd,
-    black = 0x102032,
-    coal = 0x273749,
-    white = 0xf5fbff,
-    cyan = 0x21ecff;
-class Model {
-    v: number[] = [];
+type ModelColor = number | Vector3;
 
-    constructor() {
-        this.v = [];
-    }
-    tri(a: number[], b: number[], c: number[], color: number | number[], m = 0): void {
-        let n = normal(a, b, c),
-            col = Array.isArray(color) ? color : rgb(color);
-        this.v.push(...a, ...n, ...col, m, ...b, ...n, ...col, m, ...c, ...n, ...col, m);
-    }
-    quad(
-        a: number[],
-        b: number[],
-        c: number[],
-        d: number[],
-        color: number | number[],
-        m = 0,
+export type { SceneRenderOperation };
+
+function convertHexColorToNormalizedRgb(hexColor: number): Vector3 {
+    const redChannel = ((hexColor >> 16) & 255) / 255;
+    const greenChannel = ((hexColor >> 8) & 255) / 255;
+    const blueChannel = (hexColor & 255) / 255;
+    return [redChannel, greenChannel, blueChannel];
+}
+
+function tintColor(hexColor: number, brightnessMultiplier: number): Vector3 {
+    const colorChannels = convertHexColorToNormalizedRgb(hexColor);
+    return [
+        minimum(1, colorChannels[0] * brightnessMultiplier),
+        minimum(1, colorChannels[1] * brightnessMultiplier),
+        minimum(1, colorChannels[2] * brightnessMultiplier),
+    ];
+}
+
+function subtractVectors(firstVector: Vector3, secondVector: Vector3): Vector3 {
+    return [
+        firstVector[0] - secondVector[0],
+        firstVector[1] - secondVector[1],
+        firstVector[2] - secondVector[2],
+    ];
+}
+
+function crossVectors(firstVector: Vector3, secondVector: Vector3): Vector3 {
+    return [
+        firstVector[1] * secondVector[2] - firstVector[2] * secondVector[1],
+        firstVector[2] * secondVector[0] - firstVector[0] * secondVector[2],
+        firstVector[0] * secondVector[1] - firstVector[1] * secondVector[0],
+    ];
+}
+
+function calculateTriangleNormal(
+    firstVertex: Vector3,
+    secondVertex: Vector3,
+    thirdVertex: Vector3,
+): Vector3 {
+    const firstEdge = subtractVectors(secondVertex, firstVertex);
+    const secondEdge = subtractVectors(thirdVertex, firstVertex);
+    const unnormalizedNormal = crossVectors(firstEdge, secondEdge);
+    const normalLength = Math.hypot(...unnormalizedNormal) || 1;
+
+    return [
+        unnormalizedNormal[0] / normalLength,
+        unnormalizedNormal[1] / normalLength,
+        unnormalizedNormal[2] / normalLength,
+    ];
+}
+
+const steel = 0xc0d1dd;
+const black = 0x102032;
+const coal = 0x273749;
+const white = 0xf5fbff;
+const cyan = 0x21ecff;
+
+class MeshModel {
+    vertexData: number[] = [];
+
+    addTriangle(
+        firstVertex: Vector3,
+        secondVertex: Vector3,
+        thirdVertex: Vector3,
+        color: ModelColor,
+        materialId = 0,
     ): void {
-        this.tri(a, b, c, color, m);
-        this.tri(c, d, a, color, m);
+        const triangleNormal = calculateTriangleNormal(firstVertex, secondVertex, thirdVertex);
+        const colorChannels =
+            typeof color === "number" ? convertHexColorToNormalizedRgb(color) : color;
+
+        this.vertexData.push(
+            ...firstVertex,
+            ...triangleNormal,
+            ...colorChannels,
+            materialId,
+            ...secondVertex,
+            ...triangleNormal,
+            ...colorChannels,
+            materialId,
+            ...thirdVertex,
+            ...triangleNormal,
+            ...colorChannels,
+            materialId,
+        );
     }
-    box(
-        x: number,
-        y: number,
-        z: number,
-        w: number,
-        h: number,
-        l: number,
-        color: number | number[],
-        m = 0,
+
+    addQuad(
+        firstVertex: Vector3,
+        secondVertex: Vector3,
+        thirdVertex: Vector3,
+        fourthVertex: Vector3,
+        color: ModelColor,
+        materialId = 0,
     ): void {
-        const X = x + w * 0.5,
-            Y = y + h * 0.5,
-            Z = z + l * 0.5;
-        x -= w * 0.5;
-        y -= h * 0.5;
-        z -= l * 0.5;
-        const a = [x, y, z],
-            b = [X, y, z],
-            c = [X, Y, z],
-            d = [x, Y, z],
-            e = [x, y, Z],
-            f = [X, y, Z],
-            g = [X, Y, Z],
-            h0 = [x, Y, Z];
-        this.quad(a, d, c, b, color, m);
-        this.quad(e, f, g, h0, color, m);
-        this.quad(a, e, h0, d, color, m);
-        this.quad(b, c, g, f, color, m);
-        this.quad(d, h0, g, c, color, m);
-        this.quad(a, b, f, e, color, m);
+        this.addTriangle(firstVertex, secondVertex, thirdVertex, color, materialId);
+        this.addTriangle(thirdVertex, fourthVertex, firstVertex, color, materialId);
     }
-    // Layered bevelled sections, running aft to bow.
-    hull(cx: number, sections: number[][], palette: (number | number[])[], m = 0): void {
-        let last;
-        for (const [z, w, y, b, t] of sections) {
-            let ring = [
-                [w * 0.7, t],
-                [w, t * 0.55],
-                [w, -b * 0.55],
-                [w * 0.7, -b],
-                [-w * 0.7, -b],
-                [-w, -b * 0.55],
-                [-w, t * 0.55],
-                [-w * 0.7, t],
-            ].map(([x, h]) => [cx + x, y + h, z]);
-            if (last) {
-                for (let j = 0; j < 8; j++) {
-                    let c = palette[[1, 2, 3, 3, 3, 2, 1, 0][j]] ?? palette[0],
-                        n = (j + 1) % 8;
-                    this.quad(last[j], ring[j], ring[n], last[n], c, m);
+
+    addBox(
+        centerX: number,
+        centerY: number,
+        centerZ: number,
+        width: number,
+        height: number,
+        length: number,
+        color: ModelColor,
+        materialId = 0,
+    ): void {
+        const leftX = centerX - width * 0.5;
+        const rightX = centerX + width * 0.5;
+        const bottomY = centerY - height * 0.5;
+        const topY = centerY + height * 0.5;
+        const aftZ = centerZ - length * 0.5;
+        const bowZ = centerZ + length * 0.5;
+        const aftLowerLeft: Vector3 = [leftX, bottomY, aftZ];
+        const aftLowerRight: Vector3 = [rightX, bottomY, aftZ];
+        const aftUpperRight: Vector3 = [rightX, topY, aftZ];
+        const aftUpperLeft: Vector3 = [leftX, topY, aftZ];
+        const bowLowerLeft: Vector3 = [leftX, bottomY, bowZ];
+        const bowLowerRight: Vector3 = [rightX, bottomY, bowZ];
+        const bowUpperRight: Vector3 = [rightX, topY, bowZ];
+        const bowUpperLeft: Vector3 = [leftX, topY, bowZ];
+
+        this.addQuad(aftLowerLeft, aftUpperLeft, aftUpperRight, aftLowerRight, color, materialId);
+        this.addQuad(bowLowerLeft, bowLowerRight, bowUpperRight, bowUpperLeft, color, materialId);
+        this.addQuad(aftLowerLeft, bowLowerLeft, bowUpperLeft, aftUpperLeft, color, materialId);
+        this.addQuad(aftLowerRight, aftUpperRight, bowUpperRight, bowLowerRight, color, materialId);
+        this.addQuad(aftUpperLeft, bowUpperLeft, bowUpperRight, aftUpperRight, color, materialId);
+        this.addQuad(aftLowerLeft, aftLowerRight, bowLowerRight, bowLowerLeft, color, materialId);
+    }
+
+    // Layered bevelled sections run from the stern toward the bow.
+    addHullSections(
+        centerX: number,
+        sections: readonly HullSection[],
+        palette: readonly ModelColor[],
+        materialId = 0,
+    ): void {
+        let previousRing: Vector3[] | undefined;
+
+        for (const section of sections) {
+            const longitudinalPosition = section[0];
+            const halfWidth = section[1];
+            const verticalCenter = section[2];
+            const lowerDepth = section[3];
+            const upperHeight = section[4];
+            const currentRing: Vector3[] = [
+                [centerX + halfWidth * 0.7, verticalCenter + upperHeight, longitudinalPosition],
+                [centerX + halfWidth, verticalCenter + upperHeight * 0.55, longitudinalPosition],
+                [centerX + halfWidth, verticalCenter - lowerDepth * 0.55, longitudinalPosition],
+                [centerX + halfWidth * 0.7, verticalCenter - lowerDepth, longitudinalPosition],
+                [centerX - halfWidth * 0.7, verticalCenter - lowerDepth, longitudinalPosition],
+                [centerX - halfWidth, verticalCenter - lowerDepth * 0.55, longitudinalPosition],
+                [centerX - halfWidth, verticalCenter + upperHeight * 0.55, longitudinalPosition],
+                [centerX - halfWidth * 0.7, verticalCenter + upperHeight, longitudinalPosition],
+            ];
+
+            if (previousRing) {
+                const sidePaletteIndices = [1, 2, 3, 3, 3, 2, 1, 0];
+                for (let vertexIndex = 0; vertexIndex < currentRing.length; vertexIndex++) {
+                    const nextVertexIndex = (vertexIndex + 1) % currentRing.length;
+                    const sideColor = palette[sidePaletteIndices[vertexIndex]] ?? palette[0];
+                    this.addQuad(
+                        previousRing[vertexIndex],
+                        currentRing[vertexIndex],
+                        currentRing[nextVertexIndex],
+                        previousRing[nextVertexIndex],
+                        sideColor,
+                        materialId,
+                    );
                 }
-            } else
-                for (let j = 1; j < 7; j++)
-                    this.tri(ring[0], ring[j], ring[j + 1], palette[2] ?? palette[0], m);
-            last = ring;
+            } else {
+                for (let vertexIndex = 1; vertexIndex < 7; vertexIndex++) {
+                    this.addTriangle(
+                        currentRing[0],
+                        currentRing[vertexIndex],
+                        currentRing[vertexIndex + 1],
+                        palette[2] ?? palette[0],
+                        materialId,
+                    );
+                }
+            }
+
+            previousRing = currentRing;
         }
-        for (let j = 1; j < 7; j++) this.tri(last[0], last[j + 1], last[j], palette[0], m);
+
+        if (!previousRing) return;
+        for (let vertexIndex = 1; vertexIndex < 7; vertexIndex++) {
+            this.addTriangle(
+                previousRing[0],
+                previousRing[vertexIndex + 1],
+                previousRing[vertexIndex],
+                palette[0],
+                materialId,
+            );
+        }
     }
-    band(
-        x: number,
-        y: number,
-        z: number,
-        r: number,
-        R: number,
-        z1: number,
-        z2: number,
-        angle: number,
-        end: number,
-        steps: number,
-        c: number | number[],
-        m = 0,
+
+    addSegmentedBand(
+        centerX: number,
+        centerY: number,
+        centerZ: number,
+        innerRadius: number,
+        outerRadius: number,
+        startLongitudinalOffset: number,
+        endLongitudinalOffset: number,
+        startAngleRadians: number,
+        endAngleRadians: number,
+        segmentCount: number,
+        color: ModelColor,
+        materialId = 0,
     ): void {
-        const point = (a: number, r0: number, v: number) => [
-            x + r0 * cos(a),
-            y + r0 * sin(a),
-            z + v,
-        ];
-        for (let j = 0; j < steps; j++) {
-            let a = mix(angle, end, j / steps),
-                b = mix(angle, end, (j + 1) / steps);
-            const u = point(a, r, z1),
-                v = point(b, r, z1),
-                w = point(b, R, z1),
-                t = point(a, R, z1);
-            const U = point(a, r, z2),
-                V = point(b, r, z2),
-                W = point(b, R, z2),
-                T = point(a, R, z2);
-            this.quad(u, v, w, t, c, m);
-            this.quad(U, T, W, V, c, m);
-            this.quad(u, U, V, v, c, m);
-            this.quad(t, w, W, T, c, m);
-            if (!j) this.quad(u, t, T, U, c, m);
-            if (j === steps - 1) this.quad(v, V, W, w, c, m);
+        function createBandVertex(
+            angleRadians: number,
+            radius: number,
+            longitudinalOffset: number,
+        ): Vector3 {
+            return [
+                centerX + radius * cosine(angleRadians),
+                centerY + radius * sine(angleRadians),
+                centerZ + longitudinalOffset,
+            ];
+        }
+
+        for (let segmentIndex = 0; segmentIndex < segmentCount; segmentIndex++) {
+            const segmentStartAngle = interpolateAngle(
+                startAngleRadians,
+                endAngleRadians,
+                segmentIndex / segmentCount,
+            );
+            const segmentEndAngle = interpolateAngle(
+                startAngleRadians,
+                endAngleRadians,
+                (segmentIndex + 1) / segmentCount,
+            );
+            const innerStartAtFront = createBandVertex(
+                segmentStartAngle,
+                innerRadius,
+                startLongitudinalOffset,
+            );
+            const innerEndAtFront = createBandVertex(
+                segmentEndAngle,
+                innerRadius,
+                startLongitudinalOffset,
+            );
+            const outerEndAtFront = createBandVertex(
+                segmentEndAngle,
+                outerRadius,
+                startLongitudinalOffset,
+            );
+            const outerStartAtFront = createBandVertex(
+                segmentStartAngle,
+                outerRadius,
+                startLongitudinalOffset,
+            );
+            const innerStartAtBack = createBandVertex(
+                segmentStartAngle,
+                innerRadius,
+                endLongitudinalOffset,
+            );
+            const innerEndAtBack = createBandVertex(
+                segmentEndAngle,
+                innerRadius,
+                endLongitudinalOffset,
+            );
+            const outerEndAtBack = createBandVertex(
+                segmentEndAngle,
+                outerRadius,
+                endLongitudinalOffset,
+            );
+            const outerStartAtBack = createBandVertex(
+                segmentStartAngle,
+                outerRadius,
+                endLongitudinalOffset,
+            );
+
+            this.addQuad(
+                innerStartAtFront,
+                innerEndAtFront,
+                outerEndAtFront,
+                outerStartAtFront,
+                color,
+                materialId,
+            );
+            this.addQuad(
+                innerStartAtBack,
+                outerStartAtBack,
+                outerEndAtBack,
+                innerEndAtBack,
+                color,
+                materialId,
+            );
+            this.addQuad(
+                innerStartAtFront,
+                innerStartAtBack,
+                innerEndAtBack,
+                innerEndAtFront,
+                color,
+                materialId,
+            );
+            this.addQuad(
+                outerStartAtFront,
+                outerEndAtFront,
+                outerEndAtBack,
+                outerStartAtBack,
+                color,
+                materialId,
+            );
+
+            if (segmentIndex === 0) {
+                this.addQuad(
+                    innerStartAtFront,
+                    outerStartAtFront,
+                    outerStartAtBack,
+                    innerStartAtBack,
+                    color,
+                    materialId,
+                );
+            }
+            if (segmentIndex === segmentCount - 1) {
+                this.addQuad(
+                    innerEndAtFront,
+                    innerEndAtBack,
+                    outerEndAtBack,
+                    outerEndAtFront,
+                    color,
+                    materialId,
+                );
+            }
         }
     }
 }
-function skimmer(paint: number, simple = false): Model {
-    const q = new Model();
-    const gold = paint,
-        shade = tint(gold, 0.68),
-        light = tint(gold, 1.21);
-    q.hull(
+
+function interpolateAngle(startAngle: number, endAngle: number, amount: number): number {
+    return startAngle + (endAngle - startAngle) * amount;
+}
+function createSkimmerModel(shipPaintHex: number, isLowDetail = false): MeshModel {
+    const shipModel = new MeshModel();
+    const primaryPaintColor = shipPaintHex;
+    const shadowPaintColor = tintColor(primaryPaintColor, 0.68);
+    const highlightPaintColor = tintColor(primaryPaintColor, 1.21);
+    shipModel.addHullSections(
         0,
         [
             [-2, 0.48, 0.08, 0.24, 0.3],
@@ -167,9 +395,9 @@ function skimmer(paint: number, simple = false): Model {
             [1.5, 0.7, 0.1, 0.34, 0.31],
             [3.43, 0.034, 0.24, 0.06, 0.06],
         ],
-        [gold, light, shade, black],
+        [primaryPaintColor, highlightPaintColor, shadowPaintColor, black],
     );
-    q.hull(
+    shipModel.addHullSections(
         0,
         [
             [-2.08, 0.3, 0.21, 0.31, 0.16],
@@ -180,75 +408,138 @@ function skimmer(paint: number, simple = false): Model {
         [black, coal, black, black],
     );
     // Faceted smoked canopy and recess around its seal.
-    for (let k = 0; k < 2; k++)
-        q.hull(
+    for (let detailIndex = 0; detailIndex < 2; detailIndex++)
+        shipModel.addHullSections(
             0,
             [
-                [-0.52, 0.39 - k * 0.05, 0.55, 0.04, 0.02],
-                [-0.09, 0.55 - k * 0.06, 0.51, 0.06, k ? 0.36 : 0.14],
-                [0.64, 0.52 - k * 0.06, 0.52, 0.06, k ? 0.38 : 0.13],
-                [1.23, 0.4 - k * 0.05, 0.45, 0.07, k ? 0.27 : 0.12],
+                [-0.52, 0.39 - detailIndex * 0.05, 0.55, 0.04, 0.02],
+                [-0.09, 0.55 - detailIndex * 0.06, 0.51, 0.06, detailIndex ? 0.36 : 0.14],
+                [0.64, 0.52 - detailIndex * 0.06, 0.52, 0.06, detailIndex ? 0.38 : 0.13],
+                [1.23, 0.4 - detailIndex * 0.05, 0.45, 0.07, detailIndex ? 0.27 : 0.12],
                 [1.98, 0.075, 0.379, 0.028, 0.018],
             ],
-            [k ? 0x1c4364 : steel, k ? 0x346389 : coal, black, black],
-            k ? 3 : 0,
+            [detailIndex ? 0x1c4364 : steel, detailIndex ? 0x346389 : coal, black, black],
+            detailIndex ? 3 : 0,
         );
     for (const side of [-1, 1]) {
-        const s = side;
-        const p = (x: number, h: number, z: number) => [s * x, h, z];
-        let a = p(0.73, 0.22, 1.15),
-            b = p(2.94, 0.08, -1.56),
-            c = p(3, 0.14, -2.04),
-            d = p(1.01, 0.26, -1.8);
-        q.quad(a, b, c, d, gold);
-        q.quad(d, c, p(2.98, 0.02, -2.04), p(0.97, 0.08, -1.83), black);
-        q.quad(a, b, p(2.94, -0.03, -1.56), p(0.74, 0.12, 1.15), light);
-        q.tri(p(1, 0.16, -1.9), p(2.98, 0.01, -2.04), p(0.8, -0.12, 1.1), shade);
-        for (let j = 0; j < 2; j++) {
-            const tx = 1.63 + 0.21 * j,
-                tz = 1.15 - (tx - 0.73) * 1.226,
-                dz = -1.8 - (tx - 1.01) * 0.12;
-            q.quad(
-                p(tx, 0.257 - (tx - 1) * 0.054, dz),
-                p(tx + 0.125, 0.25 - (tx - 1) * 0.054, dz - 0.017),
-                p(tx + 0.052, 0.24 - 0.064 * (tx - 0.73), tz - 0.068),
-                p(tx - 0.08, 0.244 - 0.064 * (tx - 0.73), tz + 0.094),
+        const sideDirection = side;
+        function createSideVertex(
+            localPositionX: number,
+            localPositionY: number,
+            localPositionZ: number,
+        ): Vector3 {
+            return [sideDirection * localPositionX, localPositionY, localPositionZ];
+        }
+
+        const firstWingVertex = createSideVertex(0.73, 0.22, 1.15);
+        const outerWingTipVertex = createSideVertex(2.94, 0.08, -1.56);
+        const outerWingEdgeVertex = createSideVertex(3, 0.14, -2.04);
+        const innerWingRootVertex = createSideVertex(1.01, 0.26, -1.8);
+        shipModel.addQuad(
+            firstWingVertex,
+            outerWingTipVertex,
+            outerWingEdgeVertex,
+            innerWingRootVertex,
+            primaryPaintColor,
+        );
+        shipModel.addQuad(
+            innerWingRootVertex,
+            outerWingEdgeVertex,
+            createSideVertex(2.98, 0.02, -2.04),
+            createSideVertex(0.97, 0.08, -1.83),
+            black,
+        );
+        shipModel.addQuad(
+            firstWingVertex,
+            outerWingTipVertex,
+            createSideVertex(2.94, -0.03, -1.56),
+            createSideVertex(0.74, 0.12, 1.15),
+            highlightPaintColor,
+        );
+        shipModel.addTriangle(
+            createSideVertex(1, 0.16, -1.9),
+            createSideVertex(2.98, 0.01, -2.04),
+            createSideVertex(0.8, -0.12, 1.1),
+            shadowPaintColor,
+        );
+        for (let stripeIndex = 0; stripeIndex < 2; stripeIndex++) {
+            const stripePositionX = 1.63 + 0.21 * stripeIndex,
+                wingTipZ = 1.15 - (stripePositionX - 0.73) * 1.226,
+                wingRootZ = -1.8 - (stripePositionX - 1.01) * 0.12;
+            shipModel.addQuad(
+                createSideVertex(stripePositionX, 0.257 - (stripePositionX - 1) * 0.054, wingRootZ),
+                createSideVertex(
+                    stripePositionX + 0.125,
+                    0.25 - (stripePositionX - 1) * 0.054,
+                    wingRootZ - 0.017,
+                ),
+                createSideVertex(
+                    stripePositionX + 0.052,
+                    0.24 - 0.064 * (stripePositionX - 0.73),
+                    wingTipZ - 0.068,
+                ),
+                createSideVertex(
+                    stripePositionX - 0.08,
+                    0.244 - 0.064 * (stripePositionX - 0.73),
+                    wingTipZ + 0.094,
+                ),
                 white,
                 1,
             );
         }
-        q.quad(
-            p(1.32, 0.245, -1.66),
-            p(2.98, 0.129, -1.901),
-            p(2.98, 0.159, -2.042),
-            p(1.31, 0.285, -1.84),
+        shipModel.addQuad(
+            createSideVertex(1.32, 0.245, -1.66),
+            createSideVertex(2.98, 0.129, -1.901),
+            createSideVertex(2.98, 0.159, -2.042),
+            createSideVertex(1.31, 0.285, -1.84),
             black,
         );
         // Raked stabilizer.
-        const A = p(2.86, 0.08, -1.5),
-            B = p(3.17, 0.92, -1.86),
-            C = p(3.22, 0.945, -2.32),
-            D = p(2.99, 0.13, -2.055);
-        q.quad(A, B, C, D, gold);
-        q.quad(D, C, p(3.16, 0.945, -2.32), p(2.92, 0.13, -2.055), light);
-        q.quad(
-            p(2.94, 0.205, -1.65),
-            p(3.155, 0.837, -1.906),
-            p(3.18, 0.855, -2.244),
-            p(2.982, 0.215, -1.99),
+        const stabilizerRootVertex = createSideVertex(2.86, 0.08, -1.5),
+            stabilizerTopVertex = createSideVertex(3.17, 0.92, -1.86),
+            stabilizerTipVertex = createSideVertex(3.22, 0.945, -2.32),
+            stabilizerEdgeVertex = createSideVertex(2.99, 0.13, -2.055);
+        shipModel.addQuad(
+            stabilizerRootVertex,
+            stabilizerTopVertex,
+            stabilizerTipVertex,
+            stabilizerEdgeVertex,
+            primaryPaintColor,
+        );
+        shipModel.addQuad(
+            stabilizerEdgeVertex,
+            stabilizerTipVertex,
+            createSideVertex(3.16, 0.945, -2.32),
+            createSideVertex(2.92, 0.13, -2.055),
+            highlightPaintColor,
+        );
+        shipModel.addQuad(
+            createSideVertex(2.94, 0.205, -1.65),
+            createSideVertex(3.155, 0.837, -1.906),
+            createSideVertex(3.18, 0.855, -2.244),
+            createSideVertex(2.982, 0.215, -1.99),
             coal,
         );
-        q.quad(
-            p(3.1, 0.69, -1.83),
-            p(3.13, 0.76, -1.88),
-            p(3.16, 0.781, -2.21),
-            p(3.14, 0.71, -2.17),
+        shipModel.addQuad(
+            createSideVertex(3.1, 0.69, -1.83),
+            createSideVertex(3.13, 0.76, -1.88),
+            createSideVertex(3.16, 0.781, -2.21),
+            createSideVertex(3.14, 0.71, -2.17),
             white,
         );
-        q.box(s * 2.92, 0.128, -2.054, 0.115, 0.058, 0.032, s === 1 ? 0x27ffea : 0xff3e20, 1);
+        shipModel.addBox(
+            sideDirection * 2.92,
+            0.128,
+            -2.054,
+            0.115,
+            0.058,
+            0.032,
+            sideDirection === 1 ? 0x27ffea : 0xff3e20,
+            1,
+        );
         // Twin turbines, concentric nozzle housing and vanes.
-        q.hull(
-            0.86 * s,
+        shipModel.addHullSections(
+            0.86 * sideDirection,
             [
                 [-2.12, 0.64, 0, 0.35, 0.41],
                 [-1.71, 0.74, 0, 0.45, 0.51],
@@ -258,8 +549,8 @@ function skimmer(paint: number, simple = false): Model {
             ],
             [coal, steel, black, black],
         );
-        q.hull(
-            0.86 * s,
+        shipModel.addHullSections(
+            0.86 * sideDirection,
             [
                 [-1.93, 0.42, 0.407, 0.1, 0.055],
                 [-1.61, 0.548, 0.444, 0.13, 0.08],
@@ -267,10 +558,10 @@ function skimmer(paint: number, simple = false): Model {
                 [0.54, 0.36, 0.4, 0.12, 0.112],
                 [1.72, 0.095, 0.31, 0.14, 0.07],
             ],
-            [gold, light, shade, black],
+            [primaryPaintColor, highlightPaintColor, shadowPaintColor, black],
         );
-        q.hull(
-            0.86 * s,
+        shipModel.addHullSections(
+            0.86 * sideDirection,
             [
                 [-2.39, 0.53, 0.04, 0.33, 0.32],
                 [-2.17, 0.581, 0.043, 0.36, 0.35],
@@ -278,8 +569,8 @@ function skimmer(paint: number, simple = false): Model {
             ],
             [0x4c6881, steel, black, coal],
         );
-        q.hull(
-            0.86 * s,
+        shipModel.addHullSections(
+            0.86 * sideDirection,
             [
                 [-2.405, 0.423, 0.04, 0.207, 0.207],
                 [-2.39, 0.425, 0.04, 0.21, 0.21],
@@ -287,8 +578,8 @@ function skimmer(paint: number, simple = false): Model {
             [cyan, cyan, cyan, cyan],
             1,
         );
-        q.hull(
-            0.86 * s,
+        shipModel.addHullSections(
+            0.86 * sideDirection,
             [
                 [-2.418, 0.368, 0.04, 0.147, 0.147],
                 [-2.41, 0.37, 0.04, 0.15, 0.15],
@@ -296,168 +587,346 @@ function skimmer(paint: number, simple = false): Model {
             [white, white, white, white],
             1,
         );
-        q.quad(
-            p(1.37, -0.17, -1.67),
-            p(1.18, -0.63, -1.13),
-            p(1.22, -0.77, -0.13),
-            p(1.35, -0.12, 0.35),
+        shipModel.addQuad(
+            createSideVertex(1.37, -0.17, -1.67),
+            createSideVertex(1.18, -0.63, -1.13),
+            createSideVertex(1.22, -0.77, -0.13),
+            createSideVertex(1.35, -0.12, 0.35),
             black,
         );
-        if (!simple) {
-            q.box(s * 0.87, 0.552, -1.17, 0.56, 0.016, 0.69, black);
-            for (let k = 0; k < 5; k++)
-                q.box(s * 0.87, 0.573, -1.414 + k * 0.127, 0.501, 0.038, 0.044, 0x617589);
-            for (let k = 0; k < 4; k++)
-                q.box(s * 0.86, 0.41, -2.32 + k * 0.057, 0.66, 0.052, 0.026, coal);
-            for (let k = 0; k < 3; k++)
-                q.box(0.86 * s + (k - 1) * 0.17, 0.04, -2.424, 0.022, 0.28, 0.015, 0x1383a2, 1);
-            q.quad(
-                p(1.41, 0.449, -1.59),
-                p(1.57, 0.39, -1.23),
-                p(1.59, 0.38, -1.41),
-                p(1.45, 0.427, -1.77),
+        if (!isLowDetail) {
+            shipModel.addBox(sideDirection * 0.87, 0.552, -1.17, 0.56, 0.016, 0.69, black);
+            for (let detailIndex = 0; detailIndex < 5; detailIndex++)
+                shipModel.addBox(
+                    sideDirection * 0.87,
+                    0.573,
+                    -1.414 + detailIndex * 0.127,
+                    0.501,
+                    0.038,
+                    0.044,
+                    0x617589,
+                );
+            for (let detailIndex = 0; detailIndex < 4; detailIndex++)
+                shipModel.addBox(
+                    sideDirection * 0.86,
+                    0.41,
+                    -2.32 + detailIndex * 0.057,
+                    0.66,
+                    0.052,
+                    0.026,
+                    coal,
+                );
+            for (let detailIndex = 0; detailIndex < 3; detailIndex++)
+                shipModel.addBox(
+                    0.86 * sideDirection + (detailIndex - 1) * 0.17,
+                    0.04,
+                    -2.424,
+                    0.022,
+                    0.28,
+                    0.015,
+                    0x1383a2,
+                    1,
+                );
+            shipModel.addQuad(
+                createSideVertex(1.41, 0.449, -1.59),
+                createSideVertex(1.57, 0.39, -1.23),
+                createSideVertex(1.59, 0.38, -1.41),
+                createSideVertex(1.45, 0.427, -1.77),
                 0xff4733,
                 1,
             );
-            q.box(s * 0.198, 0.461, -1.404, 0.032, 0.049, 0.53, gold);
-            q.box(s * 0.1, 0.297, -2.09, 0.13, 0.04, 0.03, 0xff4823, 1);
+            shipModel.addBox(
+                sideDirection * 0.198,
+                0.461,
+                -1.404,
+                0.032,
+                0.049,
+                0.53,
+                primaryPaintColor,
+            );
+            shipModel.addBox(sideDirection * 0.1, 0.297, -2.09, 0.13, 0.04, 0.03, 0xff4823, 1);
         }
     }
-    for (let i = 0; i < 6; i++)
-        q.box(0, 0.478 + i * 0.01, -1.35 + i * 0.12, 0.35, 0.028, 0.064, coal);
-    return q;
+    for (let hullRidgeIndex = 0; hullRidgeIndex < 6; hullRidgeIndex++)
+        shipModel.addBox(
+            0,
+            0.478 + hullRidgeIndex * 0.01,
+            -1.35 + hullRidgeIndex * 0.12,
+            0.35,
+            0.028,
+            0.064,
+            coal,
+        );
+    return shipModel;
 }
-function gateModel(air: boolean): Model {
-    let q = new Model(),
-        r = 7.35;
-    let color = air ? 0xffdb19 : 0x2afaff;
-    let a0 = air ? 0 : -0.26,
-        total = air ? TAU : PI + 0.52,
-        parts = air ? 20 : 12;
-    q.band(0, 0, 0, r, r + 0.91, -0.33, 0.41, a0, a0 + total, parts * 3, black);
-    for (let j = 0; j < parts; j++) {
-        let a = a0 + (total * j) / parts,
-            b = a + total / parts;
-        q.band(
+function createGateModel(isAirGate: boolean): MeshModel {
+    const gateModel = new MeshModel();
+    const innerRadius = 7.35;
+    const gateColor = isAirGate ? 0xffdb19 : 0x2afaff;
+    const startAngleRadians = isAirGate ? 0 : -0.26;
+    const angularSweepRadians = isAirGate ? FULL_TURN_RADIANS : PI_RADIANS + 0.52;
+    const segmentCount = isAirGate ? 20 : 12;
+
+    gateModel.addSegmentedBand(
+        0,
+        0,
+        0,
+        innerRadius,
+        innerRadius + 0.91,
+        -0.33,
+        0.41,
+        startAngleRadians,
+        startAngleRadians + angularSweepRadians,
+        segmentCount * 3,
+        black,
+    );
+
+    for (let segmentIndex = 0; segmentIndex < segmentCount; segmentIndex++) {
+        const segmentStartAngle =
+            startAngleRadians + (angularSweepRadians * segmentIndex) / segmentCount;
+        const segmentEndAngle = segmentStartAngle + angularSweepRadians / segmentCount;
+        gateModel.addSegmentedBand(
             0,
             0,
             0,
-            r + 0.4,
-            r + 1.02,
+            innerRadius + 0.4,
+            innerRadius + 1.02,
             -0.45,
             0.5,
-            a + 0.006,
-            b - 0.006,
+            segmentStartAngle + 0.006,
+            segmentEndAngle - 0.006,
             2,
-            j % 3 === 0 ? coal : white,
+            segmentIndex % 3 === 0 ? coal : white,
         );
-        q.band(0, 0, 0, r - 0.05, r + 0.27, -0.48, 0.45, a + 0.008, b - 0.008, 2, color, 1);
-        if (j % 3 === 0)
-            q.band(0, 0, 0, r + 0.73, r + 0.89, -0.48, -0.46, a + 0.042, b - 0.042, 1, color, 1);
+        gateModel.addSegmentedBand(
+            0,
+            0,
+            0,
+            innerRadius - 0.05,
+            innerRadius + 0.27,
+            -0.48,
+            0.45,
+            segmentStartAngle + 0.008,
+            segmentEndAngle - 0.008,
+            2,
+            gateColor,
+            1,
+        );
+        if (segmentIndex % 3 === 0) {
+            gateModel.addSegmentedBand(
+                0,
+                0,
+                0,
+                innerRadius + 0.73,
+                innerRadius + 0.89,
+                -0.48,
+                -0.46,
+                segmentStartAngle + 0.042,
+                segmentEndAngle - 0.042,
+                1,
+                gateColor,
+                1,
+            );
+        }
     }
-    if (!air)
-        for (let side of [-1, 1]) {
-            q.box(side * 7.89, -0.45, 0, 1.45, 3, 2, coal);
-            q.box(side * 7.89, 0.75, 0, 1.55, 0.3, 2.05, color, 1);
-            q.box(side * 7.89, -1, 0, 1.89, 0.26, 2.38, color, 1);
+
+    if (!isAirGate) {
+        for (const sideDirection of [-1, 1]) {
+            gateModel.addBox(sideDirection * 7.89, -0.45, 0, 1.45, 3, 2, coal);
+            gateModel.addBox(sideDirection * 7.89, 0.75, 0, 1.55, 0.3, 2.05, gateColor, 1);
+            gateModel.addBox(sideDirection * 7.89, -1, 0, 1.89, 0.26, 2.38, gateColor, 1);
         }
-    for (let s of [-1, 1])
-        for (let i = 0; i < 3; i++) {
-            let x = 6.61 * s,
-                y = i * 0.76 - 0.1;
-            if (air) y -= 0.75;
-            q.tri([x, y - 0.31, -0.44], [x, y + 0.31, -0.44], [x - s * 0.51, y, -0.44], color, 1);
+    }
+
+    for (const sideDirection of [-1, 1]) {
+        for (let chevronIndex = 0; chevronIndex < 3; chevronIndex++) {
+            const chevronCenterX = 6.61 * sideDirection;
+            let chevronCenterY = chevronIndex * 0.76 - 0.1;
+            if (isAirGate) {
+                chevronCenterY -= 0.75;
+            }
+            gateModel.addTriangle(
+                [chevronCenterX, chevronCenterY - 0.31, -0.44],
+                [chevronCenterX, chevronCenterY + 0.31, -0.44],
+                [chevronCenterX - sideDirection * 0.51, chevronCenterY, -0.44],
+                gateColor,
+                1,
+            );
         }
-    return q;
+    }
+
+    return gateModel;
 }
-function barrier() {
-    let q = new Model();
-    q.box(0, 1, 0, 5.8, 2.4, 1.3, black);
-    q.box(0, 2.26, 0, 5.6, 0.22, 1.2, 0xff472f, 1);
-    for (let j = -2; j <= 2; j++)
-        q.quad(
-            [j - 1, 0.28, -0.66],
-            [j - 0.36, 0.28, -0.66],
-            [j + 0.8, 1.98, -0.66],
-            [j + 0.16, 1.98, -0.66],
+
+function createBarrierModel(): MeshModel {
+    const barrierModel = new MeshModel();
+    barrierModel.addBox(0, 1, 0, 5.8, 2.4, 1.3, black);
+    barrierModel.addBox(0, 2.26, 0, 5.6, 0.22, 1.2, 0xff472f, 1);
+
+    for (let warningStripeIndex = -2; warningStripeIndex <= 2; warningStripeIndex++) {
+        barrierModel.addQuad(
+            [warningStripeIndex - 1, 0.28, -0.66],
+            [warningStripeIndex - 0.36, 0.28, -0.66],
+            [warningStripeIndex + 0.8, 1.98, -0.66],
+            [warningStripeIndex + 0.16, 1.98, -0.66],
             0xff3020,
             1,
         );
-    for (let s of [-1, 1]) {
-        q.box(s * 2.76, 1.46, 0, 0.55, 3.2, 1.52, coal);
-        q.box(s * 2.76, 2.72, 0, 0.62, 0.78, 1.56, 0xff281a, 1);
     }
-    return q;
+
+    for (const sideDirection of [-1, 1]) {
+        barrierModel.addBox(sideDirection * 2.76, 1.46, 0, 0.55, 3.2, 1.52, coal);
+        barrierModel.addBox(sideDirection * 2.76, 2.72, 0, 0.62, 0.78, 1.56, 0xff281a, 1);
+    }
+
+    return barrierModel;
 }
-function launchPad() {
-    let q = new Model();
-    const p = (x: number, z: number, top = 0.04) => [x, 0.08 + (z + 13) * 0.068 + top, z];
-    q.quad(p(-6.25, -13, 0), p(6.25, -13, 0), p(6.25, 1, 0), p(-6.25, 1, 0), 0x232830);
-    for (let s of [-1, 1]) {
-        q.quad(p(5.53 * s, -13), p(6.25 * s, -13), p(6.25 * s, 1), p(5.53 * s, 1), 0xffbb09, 1);
-        for (let i = 0; i < 3; i++) {
-            let z = -12 + i * 4.07;
-            q.quad(
-                p(0, z + 2.34),
-                p(0, z + 3.82),
-                p(s * 4.91, z + 1.5),
-                p(s * 4.91, z),
+
+function createLaunchPadModel(): MeshModel {
+    const launchPadModel = new MeshModel();
+
+    function createLaunchPadVertex(
+        lateralPosition: number,
+        longitudinalPosition: number,
+        heightOffset = 0.04,
+    ): Vector3 {
+        return [
+            lateralPosition,
+            0.08 + (longitudinalPosition + 13) * 0.068 + heightOffset,
+            longitudinalPosition,
+        ];
+    }
+
+    launchPadModel.addQuad(
+        createLaunchPadVertex(-6.25, -13, 0),
+        createLaunchPadVertex(6.25, -13, 0),
+        createLaunchPadVertex(6.25, 1, 0),
+        createLaunchPadVertex(-6.25, 1, 0),
+        0x232830,
+    );
+
+    for (const sideDirection of [-1, 1]) {
+        launchPadModel.addQuad(
+            createLaunchPadVertex(5.53 * sideDirection, -13),
+            createLaunchPadVertex(6.25 * sideDirection, -13),
+            createLaunchPadVertex(6.25 * sideDirection, 1),
+            createLaunchPadVertex(5.53 * sideDirection, 1),
+            0xffbb09,
+            1,
+        );
+
+        for (let arrowIndex = 0; arrowIndex < 3; arrowIndex++) {
+            const arrowLongitudinalPosition = -12 + arrowIndex * 4.07;
+            launchPadModel.addQuad(
+                createLaunchPadVertex(0, arrowLongitudinalPosition + 2.34),
+                createLaunchPadVertex(0, arrowLongitudinalPosition + 3.82),
+                createLaunchPadVertex(sideDirection * 4.91, arrowLongitudinalPosition + 1.5),
+                createLaunchPadVertex(sideDirection * 4.91, arrowLongitudinalPosition),
                 0xffe728,
                 1,
             );
         }
     }
-    return q;
+
+    return launchPadModel;
 }
-function portal() {
-    let q = new Model();
-    for (let j = 0; j < 6; j++)
-        q.band(
+
+function createPortalModel(): MeshModel {
+    const portalModel = new MeshModel();
+
+    for (let ringIndex = 0; ringIndex < 6; ringIndex++) {
+        portalModel.addSegmentedBand(
             0,
             0,
             0,
-            22 + j,
-            22.5 + j,
-            -j * 2,
-            -j * 2 + 0.4,
+            22 + ringIndex,
+            22.5 + ringIndex,
+            -ringIndex * 2,
+            -ringIndex * 2 + 0.4,
             0,
-            PI,
+            PI_RADIANS,
             40,
-            j % 2 === 0 ? 0x52ffff : 0xac61ff,
+            ringIndex % 2 === 0 ? 0x52ffff : 0xac61ff,
             1,
         );
-    return q;
-}
-function finishLine() {
-    let q = new Model();
-    for (let s of [-1, 1]) {
-        q.box(20 * s, 7, 0, 1.4, 16, 2, black);
-        q.box(20 * s, 7, -1, 0.38, 16, 0.1, white, 1);
     }
-    q.box(0, 14, 0, 42, 4, 2, 0xffdc18);
-    for (let i = -20; i < 20; i++)
-        for (let j = 0; j < 3; j++)
-            q.box(i + 0.5, 13 + j, -1.1, 1, 1, 0.12, (i + j) % 2 === 0 ? black : white, 1);
-    for (let i = -20; i < 20; i++)
-        for (let j = 0; j < 4; j++)
-            q.box(i + 0.5, 0.11, j - 2, 1, 0.09, 1, (i + j) % 2 === 0 ? black : white, 1);
-    return q;
+
+    return portalModel;
 }
-function cliffs(
-    q: Model,
-    x: number,
-    z: number,
-    r: number,
-    height: number,
-    type: Course,
-    rand: () => number,
+
+function createFinishLineModel(): MeshModel {
+    const finishLineModel = new MeshModel();
+
+    for (const sideDirection of [-1, 1]) {
+        finishLineModel.addBox(20 * sideDirection, 7, 0, 1.4, 16, 2, black);
+        finishLineModel.addBox(20 * sideDirection, 7, -1, 0.38, 16, 0.1, white, 1);
+    }
+
+    finishLineModel.addBox(0, 14, 0, 42, 4, 2, 0xffdc18);
+    for (let finishPanelIndex = -20; finishPanelIndex < 20; finishPanelIndex++) {
+        for (let finishRowIndex = 0; finishRowIndex < 3; finishRowIndex++) {
+            const panelColor = (finishPanelIndex + finishRowIndex) % 2 === 0 ? black : white;
+            finishLineModel.addBox(
+                finishPanelIndex + 0.5,
+                13 + finishRowIndex,
+                -1.1,
+                1,
+                1,
+                0.12,
+                panelColor,
+                1,
+            );
+        }
+    }
+    for (let finishPanelIndex = -20; finishPanelIndex < 20; finishPanelIndex++) {
+        for (let finishDepthIndex = 0; finishDepthIndex < 4; finishDepthIndex++) {
+            const panelColor = (finishPanelIndex + finishDepthIndex) % 2 === 0 ? black : white;
+            finishLineModel.addBox(
+                finishPanelIndex + 0.5,
+                0.11,
+                finishDepthIndex - 2,
+                1,
+                0.09,
+                1,
+                panelColor,
+                1,
+            );
+        }
+    }
+
+    return finishLineModel;
+}
+type SprayParticleSeed = [
+    sideDirection: number,
+    phase: number,
+    lateralOffset: number,
+    particleScale: number,
+    speedMultiplier: number,
+];
+type RandomGenerator = () => number;
+type CliffCrag = [radialScale: number, heightScale: number];
+type CliffProfilePoint = [verticalProgress: number, radialScale: number];
+
+function addCliffGeometry(
+    meshModel: MeshModel,
+    centerX: number,
+    centerZ: number,
+    baseRadius: number,
+    summitHeight: number,
+    course: Course,
+    randomGenerator: RandomGenerator,
 ): void {
-    let m = 10;
-    let last,
-        angle = rand() * TAU;
-    let crags = Array.from({ length: m }, () => [0.76 + rand() * 0.38, 0.87 + rand() * 0.21]);
-    const forms =
-        type.id === 2
+    const cragCount = 10;
+    let previousRing: Vector3[] | undefined;
+    const startingAngleRadians = randomGenerator() * FULL_TURN_RADIANS;
+    const crags: CliffCrag[] = [];
+
+    for (let cragIndex = 0; cragIndex < cragCount; cragIndex++) {
+        crags.push([0.76 + randomGenerator() * 0.38, 0.87 + randomGenerator() * 0.21]);
+    }
+
+    const profilePoints: CliffProfilePoint[] =
+        course.courseIndex === 2
             ? [
                   [-0.05, 1],
                   [0.12, 0.91],
@@ -475,673 +944,1504 @@ function cliffs(
                   [0.965, 0.74],
                   [1, 0.55],
               ];
-    let ax = (rand() - 0.5) * r * 0.6,
-        az = (rand() - 0.5) * r * 0.7;
-    for (let [y, w] of forms) {
-        let next = crags.map(([rr, hh], j) => {
-            let a = angle + (j * TAU) / m,
-                k = (rr + rand() * 0.128) * w * r;
-            return [x + cos(a) * k + ax * y, height * y * hh, z + sin(a) * k + az * y];
-        });
-        if (last)
-            for (let i = 0; i < m; i++) {
-                let k = (i + 1) % m,
-                    upper = y > 0.96;
-                let col = tint(upper ? type.cap : type.cliff, 0.87 + rand() * 0.29);
-                q.quad(last[i], next[i], next[k], last[k], col, upper ? 5 : 4);
-            }
-        last = next;
-    }
-    for (let j = 0; j < m; j++)
-        q.tri(last[j], last[(j + 1) % m], [x + ax, height, z + az], type.cap, 5);
-}
-function tower(q: Model, x: number, z: number, h: number, style: Course, rand: () => number): void {
-    let k = h / 25;
-    q.box(x, h * 0.38, z, 5 * k, h * 0.89, 5 * k, coal);
-    q.box(x + k * 0.6, h * 0.51, z, 3.2 * k, h * 1.02, 3.2 * k, steel);
-    for (let side of [-1, 1]) {
-        q.box(x + side * k * 1.9, h * 0.44, z - k * 2.54, k * 0.68, h * 0.89, 0.4 * k, white);
-        q.box(
-            x + side * k * 1.9,
-            h * 0.69,
-            z - k * 2.81,
-            k * 0.44,
-            h * 0.22,
-            0.15 * k,
-            style.trim,
-            1,
-        );
-    }
-    for (let i = 0; i < 6; i++)
-        q.box(
-            x,
-            h * (0.43 + i * 0.068),
-            z - 2.56 * k,
-            k * 2.63,
-            0.34 * k,
-            0.23 * k,
-            i % 2 === 0 ? style.glow : steel,
-            1,
-        );
-    q.box(x, h * 1.09, z, 0.25 * k, h * 0.2, 0.29 * k, black);
-    q.box(x, h * 1.19, z, 0.48 * k, 0.48 * k, 0.48 * k, 0xff493a, 1);
-}
-function chunkGeometry(c: Course, start: number): Model {
-    const q = new Model(),
-        rand = randomSource(9721 + start * 3471 + c.id);
-    for (let s of [-1, 1]) {
-        for (let d = 0; d < 180; d += 9) {
-            let z = start + d,
-                x = c.center(z) + 21.5 * s,
-                X = c.center(z + 8) + 21.5 * s;
-            q.quad(
-                [x, 0.16, z],
-                [X, 0.16, z + 8],
-                [X + s * 0.31, 0.16, z + 8],
-                [x + s * 0.31, 0.16, z],
-                c.glow,
-                1,
-            );
-            if (d % 27 === 0) {
-                q.box(x, 0, z, 1.23, 1.55, 1.23, black);
-                q.box(x, 0.71, z, 1.25, 0.19, 1.25, cyan, 1);
-                q.box(x, 1.27, z, 0.36, 1.03, 0.36, white);
-                q.box(x, 1.89, z, 0.39, 0.32, 0.39, c.trim, 1);
+    const centerOffsetX = (randomGenerator() - 0.5) * baseRadius * 0.6;
+    const centerOffsetZ = (randomGenerator() - 0.5) * baseRadius * 0.7;
+
+    for (const profilePoint of profilePoints) {
+        const verticalProgress = profilePoint[0];
+        const profileWidth = profilePoint[1];
+        const nextRing: Vector3[] = [];
+
+        for (let cragIndex = 0; cragIndex < cragCount; cragIndex++) {
+            const [radialVariation, heightVariation] = crags[cragIndex];
+            const cragAngleRadians =
+                startingAngleRadians + (cragIndex * FULL_TURN_RADIANS) / cragCount;
+            const cragRadius =
+                (radialVariation + randomGenerator() * 0.128) * profileWidth * baseRadius;
+            nextRing.push([
+                centerX + cosine(cragAngleRadians) * cragRadius + centerOffsetX * verticalProgress,
+                summitHeight * verticalProgress * heightVariation,
+                centerZ + sine(cragAngleRadians) * cragRadius + centerOffsetZ * verticalProgress,
+            ]);
+        }
+
+        if (previousRing) {
+            const isUpperCliff = verticalProgress > 0.96;
+            const faceMaterialId = isUpperCliff ? 5 : 4;
+            const baseFaceColor = isUpperCliff ? course.terrainTopColor : course.cliffColor;
+
+            for (let vertexIndex = 0; vertexIndex < cragCount; vertexIndex++) {
+                const nextVertexIndex = (vertexIndex + 1) % cragCount;
+                const faceColor = tintColor(baseFaceColor, 0.87 + randomGenerator() * 0.29);
+                meshModel.addQuad(
+                    previousRing[vertexIndex],
+                    nextRing[vertexIndex],
+                    nextRing[nextVertexIndex],
+                    previousRing[nextVertexIndex],
+                    faceColor,
+                    faceMaterialId,
+                );
             }
         }
-        for (let d = 0; d < 180; d += 60) {
-            let z = start + d + rand() * 26,
-                r = 7 + rand() * 19,
-                x = c.center(z) + s * (32 + r * 1.4 + rand() * 22);
-            let height = 14 + rand() * 60;
-            if (rand() > 0.29) {
-                cliffs(q, x, z, r, height, c, rand);
-                for (let n = 0; n < 4; n++) {
-                    let rr = r * (0.16 + rand() * 0.29);
-                    cliffs(
-                        q,
-                        x - s * r * (0.42 + rand() * 0.63),
-                        z + (rand() - 0.5) * r * 1.7,
-                        rr,
-                        height * (0.2 + rand() * 0.63),
-                        c,
-                        rand,
+
+        previousRing = nextRing;
+    }
+
+    if (!previousRing) return;
+
+    const summitVertex: Vector3 = [centerX + centerOffsetX, summitHeight, centerZ + centerOffsetZ];
+    for (let vertexIndex = 0; vertexIndex < cragCount; vertexIndex++) {
+        const nextVertexIndex = (vertexIndex + 1) % cragCount;
+        meshModel.addTriangle(
+            previousRing[vertexIndex],
+            previousRing[nextVertexIndex],
+            summitVertex,
+            course.terrainTopColor,
+            5,
+        );
+    }
+}
+
+function addObservationTowerGeometry(
+    meshModel: MeshModel,
+    centerX: number,
+    centerZ: number,
+    towerHeight: number,
+    course: Course,
+): void {
+    const towerScale = towerHeight / 25;
+    meshModel.addBox(
+        centerX,
+        towerHeight * 0.38,
+        centerZ,
+        5 * towerScale,
+        towerHeight * 0.89,
+        5 * towerScale,
+        coal,
+    );
+    meshModel.addBox(
+        centerX + towerScale * 0.6,
+        towerHeight * 0.51,
+        centerZ,
+        3.2 * towerScale,
+        towerHeight * 1.02,
+        3.2 * towerScale,
+        steel,
+    );
+
+    for (const sideDirection of [-1, 1]) {
+        meshModel.addBox(
+            centerX + sideDirection * towerScale * 1.9,
+            towerHeight * 0.44,
+            centerZ - towerScale * 2.54,
+            towerScale * 0.68,
+            towerHeight * 0.89,
+            0.4 * towerScale,
+            white,
+        );
+        meshModel.addBox(
+            centerX + sideDirection * towerScale * 1.9,
+            towerHeight * 0.69,
+            centerZ - towerScale * 2.81,
+            towerScale * 0.44,
+            towerHeight * 0.22,
+            0.15 * towerScale,
+            course.trimColor,
+            1,
+        );
+    }
+
+    for (let lightPanelIndex = 0; lightPanelIndex < 6; lightPanelIndex++) {
+        const panelHeight = towerHeight * (0.43 + lightPanelIndex * 0.068);
+        const panelColor = lightPanelIndex % 2 === 0 ? course.glowColor : steel;
+        meshModel.addBox(
+            centerX,
+            panelHeight,
+            centerZ - 2.56 * towerScale,
+            towerScale * 2.63,
+            0.34 * towerScale,
+            0.23 * towerScale,
+            panelColor,
+            1,
+        );
+    }
+
+    meshModel.addBox(
+        centerX,
+        towerHeight * 1.09,
+        centerZ,
+        0.25 * towerScale,
+        towerHeight * 0.2,
+        0.29 * towerScale,
+        black,
+    );
+    meshModel.addBox(
+        centerX,
+        towerHeight * 1.19,
+        centerZ,
+        0.48 * towerScale,
+        0.48 * towerScale,
+        0.48 * towerScale,
+        0xff493a,
+        1,
+    );
+}
+
+function createCourseChunkModel(course: Course, chunkStartDistance: number): MeshModel {
+    const chunkModel = new MeshModel();
+    const randomGenerator = createSeededRandomGenerator(
+        9721 + chunkStartDistance * 3471 + course.courseIndex,
+    );
+
+    for (const sideDirection of [-1, 1]) {
+        for (let railOffset = 0; railOffset < 180; railOffset += 9) {
+            const railStartDistance = chunkStartDistance + railOffset;
+            const railEndDistance = railStartDistance + 8;
+            const railStartX =
+                course.centerlineOffsetAtDistance(railStartDistance) + 21.5 * sideDirection;
+            const railEndX =
+                course.centerlineOffsetAtDistance(railEndDistance) + 21.5 * sideDirection;
+
+            chunkModel.addQuad(
+                [railStartX, 0.16, railStartDistance],
+                [railEndX, 0.16, railEndDistance],
+                [railEndX + sideDirection * 0.31, 0.16, railEndDistance],
+                [railStartX + sideDirection * 0.31, 0.16, railStartDistance],
+                course.glowColor,
+                1,
+            );
+
+            if (railOffset % 27 === 0) {
+                chunkModel.addBox(railStartX, 0, railStartDistance, 1.23, 1.55, 1.23, black);
+                chunkModel.addBox(railStartX, 0.71, railStartDistance, 1.25, 0.19, 1.25, cyan, 1);
+                chunkModel.addBox(railStartX, 1.27, railStartDistance, 0.36, 1.03, 0.36, white);
+                chunkModel.addBox(
+                    railStartX,
+                    1.89,
+                    railStartDistance,
+                    0.39,
+                    0.32,
+                    0.39,
+                    course.trimColor,
+                    1,
+                );
+            }
+        }
+
+        for (let cliffClusterOffset = 0; cliffClusterOffset < 180; cliffClusterOffset += 60) {
+            const cliffDistance = chunkStartDistance + cliffClusterOffset + randomGenerator() * 26;
+            const cliffRadius = 7 + randomGenerator() * 19;
+            const cliffCenterX =
+                course.centerlineOffsetAtDistance(cliffDistance) +
+                sideDirection * (32 + cliffRadius * 1.4 + randomGenerator() * 22);
+            const cliffHeight = 14 + randomGenerator() * 60;
+
+            if (randomGenerator() > 0.29) {
+                addCliffGeometry(
+                    chunkModel,
+                    cliffCenterX,
+                    cliffDistance,
+                    cliffRadius,
+                    cliffHeight,
+                    course,
+                    randomGenerator,
+                );
+
+                for (let outcropIndex = 0; outcropIndex < 4; outcropIndex++) {
+                    const outcropRadius = cliffRadius * (0.16 + randomGenerator() * 0.29);
+                    const outcropCenterX =
+                        cliffCenterX -
+                        sideDirection * cliffRadius * (0.42 + randomGenerator() * 0.63);
+                    const outcropCenterZ =
+                        cliffDistance + (randomGenerator() - 0.5) * cliffRadius * 1.7;
+                    const outcropHeight = cliffHeight * (0.2 + randomGenerator() * 0.63);
+
+                    addCliffGeometry(
+                        chunkModel,
+                        outcropCenterX,
+                        outcropCenterZ,
+                        outcropRadius,
+                        outcropHeight,
+                        course,
+                        randomGenerator,
                     );
                 }
-                if (rand() > 0.74) tower(q, x, z, height * 1.44, c, rand);
-                else if (c.id === 0 && height > 25) {
-                    let xx = x - r * 0.82 * s;
-                    for (let k = 0; k < 3; k++)
-                        q.quad(
-                            [xx - 0.9 * s, k ? 2 : 0, z + k * 1.24],
-                            [xx - 0.9 * s, 0, z + k * 1.24 + 1.2],
-                            [xx + s * 2, height * 0.88, z + k * 1.24 + 0.6],
-                            [xx + s * 2, height * 0.88, z + k * 1.24],
+
+                if (randomGenerator() > 0.74) {
+                    addObservationTowerGeometry(
+                        chunkModel,
+                        cliffCenterX,
+                        cliffDistance,
+                        cliffHeight * 1.44,
+                        course,
+                    );
+                } else if (course.courseIndex === 0 && cliffHeight > 25) {
+                    const bridgeCenterX = cliffCenterX - cliffRadius * 0.82 * sideDirection;
+                    for (let bridgeSpanIndex = 0; bridgeSpanIndex < 3; bridgeSpanIndex++) {
+                        const bridgeBaseHeight = bridgeSpanIndex ? 2 : 0;
+                        const bridgeSpanDistance = cliffDistance + bridgeSpanIndex * 1.24;
+                        chunkModel.addQuad(
+                            [
+                                bridgeCenterX - 0.9 * sideDirection,
+                                bridgeBaseHeight,
+                                bridgeSpanDistance,
+                            ],
+                            [bridgeCenterX - 0.9 * sideDirection, 0, bridgeSpanDistance + 1.2],
+                            [
+                                bridgeCenterX + sideDirection * 2,
+                                cliffHeight * 0.88,
+                                bridgeSpanDistance + 0.6,
+                            ],
+                            [
+                                bridgeCenterX + sideDirection * 2,
+                                cliffHeight * 0.88,
+                                bridgeSpanDistance,
+                            ],
                             0xa9eafa,
                             6,
                         );
+                    }
                 }
-            } else tower(q, x - s * r, z, height, c, rand);
-            for (let n = 0; n < 3; n++)
-                cliffs(
-                    q,
-                    x + s * (rand() * 86 + 32),
-                    z + (rand() - 0.5) * 92,
-                    rand() * 27 + 8,
-                    rand() * 106 + 26,
-                    c,
-                    rand,
+            } else {
+                addObservationTowerGeometry(
+                    chunkModel,
+                    cliffCenterX - sideDirection * cliffRadius,
+                    cliffDistance,
+                    cliffHeight,
+                    course,
                 );
+            }
+
+            for (let distantCragIndex = 0; distantCragIndex < 3; distantCragIndex++) {
+                const distantCragX = cliffCenterX + sideDirection * (randomGenerator() * 86 + 32);
+                const distantCragZ = cliffDistance + (randomGenerator() - 0.5) * 92;
+                const distantCragRadius = randomGenerator() * 27 + 8;
+                const distantCragHeight = randomGenerator() * 106 + 26;
+                addCliffGeometry(
+                    chunkModel,
+                    distantCragX,
+                    distantCragZ,
+                    distantCragRadius,
+                    distantCragHeight,
+                    course,
+                    randomGenerator,
+                );
+            }
         }
-        let zp = start + 27 + (s === 1 ? 54 : 0),
-            xp = c.center(zp) + s * 23.6;
-        q.box(xp, 4, zp, 0.23, 9, 0.24, coal);
-        q.box(xp, 0.15, zp, 1.9, 1.94, 1.94, coal);
-        q.quad([xp, 8.5, zp], [xp + 3.2 * s, 8.5, zp], [xp + 2 * s, 2, zp], [xp, 2, zp], c.trim, 1);
-        for (let n = 0; n < 3; n++) {
-            let h = 4.84 + n * 1.03;
-            q.quad(
-                [xp + 0.2 * s, h, zp - 0.04],
-                [xp + 1.89 * s, h + 0.65, zp - 0.04],
-                [xp + 1.89 * s, h + 1, zp - 0.04],
-                [xp + 0.2 * s, h + 0.35, zp - 0.04],
+
+        const towerDistance = chunkStartDistance + 27 + (sideDirection === 1 ? 54 : 0);
+        const towerCenterX =
+            course.centerlineOffsetAtDistance(towerDistance) + sideDirection * 23.6;
+        chunkModel.addBox(towerCenterX, 4, towerDistance, 0.23, 9, 0.24, coal);
+        chunkModel.addBox(towerCenterX, 0.15, towerDistance, 1.9, 1.94, 1.94, coal);
+        chunkModel.addQuad(
+            [towerCenterX, 8.5, towerDistance],
+            [towerCenterX + 3.2 * sideDirection, 8.5, towerDistance],
+            [towerCenterX + 2 * sideDirection, 2, towerDistance],
+            [towerCenterX, 2, towerDistance],
+            course.trimColor,
+            1,
+        );
+
+        for (let towerWindowIndex = 0; towerWindowIndex < 3; towerWindowIndex++) {
+            const windowHeight = 4.84 + towerWindowIndex * 1.03;
+            chunkModel.addQuad(
+                [towerCenterX + 0.2 * sideDirection, windowHeight, towerDistance - 0.04],
+                [towerCenterX + 1.89 * sideDirection, windowHeight + 0.65, towerDistance - 0.04],
+                [towerCenterX + 1.89 * sideDirection, windowHeight + 1, towerDistance - 0.04],
+                [towerCenterX + 0.2 * sideDirection, windowHeight + 0.35, towerDistance - 0.04],
                 black,
             );
         }
-        for (let i = 0; i < 12; i++) {
-            let z = start + rand() * 180,
-                x = c.center(z) + s * (26 + rand() * 17),
-                r = rand() * 2.6;
-            q.tri([x - r, -0.3, z - r], [x + r, -0.3, z - r], [x, r * 1.3, z], c.cliff, 4);
-            q.tri([x + r, -0.3, z - r], [x - r, -0.3, z + r], [x, r * 1.3, z], c.cliff, 4);
+
+        for (let stoneIndex = 0; stoneIndex < 12; stoneIndex++) {
+            const stoneDistance = chunkStartDistance + randomGenerator() * 180;
+            const stoneCenterX =
+                course.centerlineOffsetAtDistance(stoneDistance) +
+                sideDirection * (26 + randomGenerator() * 17);
+            const stoneRadius = randomGenerator() * 2.6;
+            const stoneTop: Vector3 = [stoneCenterX, stoneRadius * 1.3, stoneDistance];
+
+            chunkModel.addTriangle(
+                [stoneCenterX - stoneRadius, -0.3, stoneDistance - stoneRadius],
+                [stoneCenterX + stoneRadius, -0.3, stoneDistance - stoneRadius],
+                stoneTop,
+                course.cliffColor,
+                4,
+            );
+            chunkModel.addTriangle(
+                [stoneCenterX + stoneRadius, -0.3, stoneDistance - stoneRadius],
+                [stoneCenterX - stoneRadius, -0.3, stoneDistance + stoneRadius],
+                stoneTop,
+                course.cliffColor,
+                4,
+            );
         }
     }
-    if (start >= 0 && start % 540 === 180) {
-        let z = start + 80,
-            x = c.center(z);
-        for (let j = 0; j < 3; j++) {
-            q.band(x, 0, z + j * 11, 39, 42, -2, 2, 0, PI, 36, coal);
-            q.band(x, 0, z + j * 11, 38.8, 39.35, -2.06, 2.1, 0, PI, 36, c.glow, 1);
-            for (let i = 0; i < 18; i++)
-                q.band(
-                    x,
+
+    if (chunkStartDistance >= 0 && chunkStartDistance % 540 === 180) {
+        const ringDistance = chunkStartDistance + 80;
+        const ringCenterX = course.centerlineOffsetAtDistance(ringDistance);
+
+        for (let archIndex = 0; archIndex < 3; archIndex++) {
+            const archDistance = ringDistance + archIndex * 11;
+            chunkModel.addSegmentedBand(
+                ringCenterX,
+                0,
+                archDistance,
+                39,
+                42,
+                -2,
+                2,
+                0,
+                PI_RADIANS,
+                36,
+                coal,
+            );
+            chunkModel.addSegmentedBand(
+                ringCenterX,
+                0,
+                archDistance,
+                38.8,
+                39.35,
+                -2.06,
+                2.1,
+                0,
+                PI_RADIANS,
+                36,
+                course.glowColor,
+                1,
+            );
+
+            for (let archPanelIndex = 0; archPanelIndex < 18; archPanelIndex++) {
+                const panelStartAngle = (PI_RADIANS * archPanelIndex) / 18 + 0.01;
+                const panelEndAngle = (PI_RADIANS * (archPanelIndex + 1)) / 18 - 0.01;
+                const panelColor = archPanelIndex % 4 ? steel : course.trimColor;
+                chunkModel.addSegmentedBand(
+                    ringCenterX,
                     0,
-                    z + j * 11,
+                    archDistance,
                     39.9,
                     42.3,
                     -2.24,
                     2.31,
-                    (PI * i) / 18 + 0.01,
-                    (PI * (i + 1)) / 18 - 0.01,
+                    panelStartAngle,
+                    panelEndAngle,
                     2,
-                    i % 4 ? steel : c.trim,
+                    panelColor,
                 );
+            }
         }
     }
-    return q;
+
+    return chunkModel;
 }
-function buildSpraySeed(): number[][] {
-    let rand = randomSource(1024);
-    return Array.from({ length: 290 }, (_, i) => [
-        i % 2 === 0 ? 1 : -1,
-        rand(),
-        rand(),
-        rand(),
-        rand(),
-    ]);
+
+function createSprayParticleSeeds(): SprayParticleSeed[] {
+    const randomGenerator = createSeededRandomGenerator(1024);
+    const particleSeeds: SprayParticleSeed[] = [];
+
+    for (let particleIndex = 0; particleIndex < 290; particleIndex++) {
+        particleSeeds.push([
+            particleIndex % 2 === 0 ? 1 : -1,
+            randomGenerator(),
+            randomGenerator(),
+            randomGenerator(),
+            randomGenerator(),
+        ]);
+    }
+
+    return particleSeeds;
 }
-const spraySeed = buildSpraySeed();
+
+const sprayParticleSeeds = createSprayParticleSeeds();
 const meshVS = `#version 300 es
 precision highp float;
-layout(location=0)in vec3 point;
-layout(location=1)in vec3 normal;
-layout(location=2)in vec3 albedo;
-layout(location=3)in float mat;
-uniform vec3 eye,offset,rot;
-uniform vec4 lens;
-uniform vec2 view;
-uniform float reflection,scale;
-out vec3 tint,N,P;
-out float depth;
-flat out float surface;
-vec3 rotate3(vec3 v){
- float r=rot.z,p=rot.x,a=rot.y;
- v.xy=mat2(cos(r),sin(r),-sin(r),cos(r))*v.xy;
- v.yz=mat2(cos(p),-sin(p),sin(p),cos(p))*v.yz;
- v.xz=mat2(cos(a),-sin(a),sin(a),cos(a))*v.xz;
- return v;
+layout(location=0) in vec3 modelPosition;
+layout(location=1) in vec3 modelNormal;
+layout(location=2) in vec3 modelAlbedo;
+layout(location=3) in float materialCode;
+uniform vec3 cameraPosition, objectTranslation, objectRotation;
+uniform vec4 projectionParameters;
+uniform vec2 cameraYawBasis;
+uniform float reflectionScale, objectScale;
+out vec3 surfaceColor, interpolatedNormal, worldPosition;
+out float vertexCameraDepth;
+flat out float vertexMaterialCode;
+
+vec3 rotateModelVector(vec3 vectorToRotate) {
+    float rollAngleRadians = objectRotation.z;
+    float pitchAngleRadians = objectRotation.x;
+    float yawAngleRadians = objectRotation.y;
+    vectorToRotate.xy = mat2(
+        cos(rollAngleRadians), sin(rollAngleRadians),
+        -sin(rollAngleRadians), cos(rollAngleRadians)
+    ) * vectorToRotate.xy;
+    vectorToRotate.yz = mat2(
+        cos(pitchAngleRadians), -sin(pitchAngleRadians),
+        sin(pitchAngleRadians), cos(pitchAngleRadians)
+    ) * vectorToRotate.yz;
+    vectorToRotate.xz = mat2(
+        cos(yawAngleRadians), -sin(yawAngleRadians),
+        sin(yawAngleRadians), cos(yawAngleRadians)
+    ) * vectorToRotate.xz;
+    return vectorToRotate;
 }
-void main(){
- vec3 p=rotate3(point*scale)+offset;
- P=p;N=rotate3(normal);tint=albedo;surface=mat;
- p.y*=reflection;
- p-=eye;
- float d=dot(p.xz,view);
- float x=p.x*view.y-p.z*view.x;
- gl_Position=vec4(x*lens.x+lens.w*d,p.y*lens.y+lens.z*d,d*1.00025-.32,d);
- depth=d;
+
+void main() {
+    vec3 rotatedModelPosition = rotateModelVector(modelPosition * objectScale) + objectTranslation;
+    worldPosition = rotatedModelPosition;
+    interpolatedNormal = rotateModelVector(modelNormal);
+    surfaceColor = modelAlbedo;
+    vertexMaterialCode = materialCode;
+    rotatedModelPosition.y *= reflectionScale;
+    rotatedModelPosition -= cameraPosition;
+
+    float cameraDepth = dot(rotatedModelPosition.xz, cameraYawBasis);
+    float horizontalScreenPosition =
+        rotatedModelPosition.x * cameraYawBasis.y - rotatedModelPosition.z * cameraYawBasis.x;
+    gl_Position = vec4(
+        horizontalScreenPosition * projectionParameters.x + projectionParameters.w * cameraDepth,
+        rotatedModelPosition.y * projectionParameters.y + projectionParameters.z * cameraDepth,
+        cameraDepth * 1.00025 - 0.32,
+        cameraDepth
+    );
+    vertexCameraDepth = cameraDepth;
 }`;
+
 const meshFS = `#version 300 es
 precision highp float;
-in vec3 tint,N,P;
-in float depth;
-flat in float surface;
-uniform vec3 eye,mist,light;
-uniform sampler2D noiseMap;
-uniform float time,studio,ghost,reflection;
-out vec4 frag;
-float noise(vec2 p){return texture(noiseMap,p*.00390625).r;}
-void main(){
- if(P.y<-.03&&studio<.5)discard;
- vec3 v=normalize(eye-P),n=normalize(N);
- if(dot(v,n)<0.)n=-n;
- vec3 sun=normalize(vec3(.64,.82,.29));
- float nl=max(0.,dot(n,sun));
- float rim=pow(max(0.,1.-abs(dot(n,v))),3.);
- vec3 h=normalize(sun+v);
- float spec=pow(max(0.,dot(h,n)),28.);
- vec3 c=tint;
- if(surface<.5){
-  c*=vec3(.31,.36,.47)+light*(.21+.48*nl)+n.y*.15;
-  c+=rim*.17+spec*.51+pow(max(0.,dot(h,n)),110.)*.6;
- }else if(surface<1.5)c=tint*1.16+vec3(.017);
- else if(surface<3.5){
-  vec3 rn=reflect(-v,n);
-  float m=noise(rn.xy*13.);
-  c=mix(vec3(.01,.041,.103),vec3(.27,.54,.86),smoothstep(.15,1.,rn.y));
-  c+=m*.09+smoothstep(.77,.82,m)*.21+rim*.6+spec*1.4;
- }else if(surface<5.5){
-  vec2 u=vec2(P.x+P.z*.76,P.y*.71);
-  float b=noise(u*.25)*.4+noise(u*vec2(1.5,.32))*.28+noise(u*vec2(4.,1.1))*.22+noise(u*12.)*.10;
-  c*=.4+b*1.14;
-  c*=vec3(.24,.38,.52)+light*(.19+nl*.76)+n.y*.099;
-  c+=step(.64,b)*.074;
-  c=mix(vec3(.72,.94,1.),c,smoothstep(-.09,.54+noise(u)*.16,P.y));
- }else{
-  float b=noise(P.xy*vec2(3.,.31)+vec2(.2,time*6.));
-  c*=.8+.2*b;
- }
- float fog=1.-exp(-.00195*max(0.,depth-17.)-.0000080*depth*depth);
- fog=max(fog,smoothstep(340.,525.,depth));
- if(ghost>.5){c=vec3(.2,.99,1.)+rim*.44;if(mod(gl_FragCoord.y,4.)<1.)discard;}
- frag=vec4(mix(c,mist,fog),ghost>.5?.4:1.);
+in vec3 surfaceColor, interpolatedNormal, worldPosition;
+in float vertexCameraDepth;
+flat in float vertexMaterialCode;
+uniform vec3 cameraPosition, mistColor, lightingMultipliers;
+uniform sampler2D noiseTexture;
+uniform float elapsedSeconds, isStudioRendering, isGhostRendering, reflectionScale;
+out vec4 fragmentColor;
+
+float sampleNoiseTexture(vec2 textureCoordinate) {
+    return texture(noiseTexture, textureCoordinate * 0.00390625).r;
+}
+
+void main() {
+    if (worldPosition.y < -0.03 && isStudioRendering < 0.5) discard;
+
+    vec3 viewDirection = normalize(cameraPosition - worldPosition);
+    vec3 surfaceNormal = normalize(interpolatedNormal);
+    if (dot(viewDirection, surfaceNormal) < 0.0) surfaceNormal = -surfaceNormal;
+    vec3 sunlightDirection = normalize(vec3(0.64, 0.82, 0.29));
+    float diffuseLighting = max(0.0, dot(surfaceNormal, sunlightDirection));
+    float rimLighting = pow(max(0.0, 1.0 - abs(dot(surfaceNormal, viewDirection))), 3.0);
+    vec3 halfwayDirection = normalize(sunlightDirection + viewDirection);
+    float specularLighting = pow(max(0.0, dot(halfwayDirection, surfaceNormal)), 28.0);
+    vec3 shadedColor = surfaceColor;
+
+    if (vertexMaterialCode < 0.5) {
+        shadedColor *=
+            vec3(0.31, 0.36, 0.47) +
+            lightingMultipliers * (0.21 + 0.48 * diffuseLighting) +
+            surfaceNormal.y * 0.15;
+        shadedColor +=
+            rimLighting * 0.17 +
+            specularLighting * 0.51 +
+            pow(max(0.0, dot(halfwayDirection, surfaceNormal)), 110.0) * 0.6;
+    } else if (vertexMaterialCode < 1.5) {
+        shadedColor = surfaceColor * 1.16 + vec3(0.017);
+    } else if (vertexMaterialCode < 3.5) {
+        vec3 reflectedViewDirection = reflect(-viewDirection, surfaceNormal);
+        float reflectionNoise = sampleNoiseTexture(reflectedViewDirection.xy * 13.0);
+        shadedColor = mix(
+            vec3(0.01, 0.041, 0.103),
+            vec3(0.27, 0.54, 0.86),
+            smoothstep(0.15, 1.0, reflectedViewDirection.y)
+        );
+        shadedColor +=
+            reflectionNoise * 0.09 +
+            smoothstep(0.77, 0.82, reflectionNoise) * 0.21 +
+            rimLighting * 0.6 +
+            specularLighting * 1.4;
+    } else if (vertexMaterialCode < 5.5) {
+        vec2 terrainNoiseCoordinate =
+            vec2(worldPosition.x + worldPosition.z * 0.76, worldPosition.y * 0.71);
+        float terrainNoise =
+            sampleNoiseTexture(terrainNoiseCoordinate * 0.25) * 0.4 +
+            sampleNoiseTexture(terrainNoiseCoordinate * vec2(1.5, 0.32)) * 0.28 +
+            sampleNoiseTexture(terrainNoiseCoordinate * vec2(4.0, 1.1)) * 0.22 +
+            sampleNoiseTexture(terrainNoiseCoordinate * 12.0) * 0.10;
+        shadedColor *= 0.4 + terrainNoise * 1.14;
+        shadedColor *=
+            vec3(0.24, 0.38, 0.52) +
+            lightingMultipliers * (0.19 + diffuseLighting * 0.76) +
+            surfaceNormal.y * 0.099;
+        shadedColor += step(0.64, terrainNoise) * 0.074;
+        shadedColor = mix(
+            vec3(0.72, 0.94, 1.0),
+            shadedColor,
+            smoothstep(-0.09, 0.54 + sampleNoiseTexture(terrainNoiseCoordinate) * 0.16, worldPosition.y)
+        );
+    } else {
+        float detailNoise = sampleNoiseTexture(
+            worldPosition.xy * vec2(3.0, 0.31) + vec2(0.2, elapsedSeconds * 6.0)
+        );
+        shadedColor *= 0.8 + 0.2 * detailNoise;
+    }
+
+    float fogAmount =
+        1.0 - exp(-0.00195 * max(0.0, vertexCameraDepth - 17.0) -
+                  0.0000080 * vertexCameraDepth * vertexCameraDepth);
+    fogAmount = max(fogAmount, smoothstep(340.0, 525.0, vertexCameraDepth));
+    if (isGhostRendering > 0.5) {
+        shadedColor = vec3(0.2, 0.99, 1.0) + rimLighting * 0.44;
+        if (mod(gl_FragCoord.y, 4.0) < 1.0) discard;
+    }
+    fragmentColor = vec4(
+        mix(shadedColor, mistColor, fogAmount),
+        isGhostRendering > 0.5 ? 0.4 : 1.0
+    );
 }`;
+
 const oceanVS = `#version 300 es
-out vec2 uv;
-void main(){
- uv=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));
- gl_Position=vec4(uv*2.-1.,.9999,1.);
+out vec2 textureCoordinate;
+
+void main() {
+    textureCoordinate = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+    gl_Position = vec4(textureCoordinate * 2.0 - 1.0, 0.9999, 1.0);
 }`;
+
 const oceanFS = `#version 300 es
 precision highp float;
-in vec2 uv;
-out vec4 frag;
-uniform sampler2D sky,mirror,noiseMap;
-uniform vec3 eye,mist,water,light,ship;
-uniform vec4 lens;
-uniform vec2 view;
-uniform float time,level;
-vec2 noise2(vec2 v){return texture(noiseMap,v/256.).rg-.5;}
-vec3 clouds(vec2 q){
- float wide=clamp(lens.y/lens.x*0.335/(1.-lens.z),.134,.50);
- float u=clamp(.5+(q.x-lens.w)*wide+view.x*(.50-wide)*.45,.002,.998);
- float t=clamp(1.-(q.y-lens.z)/max(.1,1.-lens.z),0.,1.);
- float upper=level<.5?1.:(level<1.5?419.:837.);
- float horizon=level<.5?382.:(level<1.5?784.:1199.);
- return texture(sky,vec2(u,mix(upper+2.,horizon,t)/1254.)).rgb;
+in vec2 textureCoordinate;
+out vec4 fragmentColor;
+uniform sampler2D skyTexture, reflectionTexture, noiseTexture;
+uniform vec3 cameraPosition, mistColor, waterColor, lightingMultipliers, shipPosition;
+uniform vec4 projectionParameters;
+uniform vec2 cameraYawBasis;
+uniform float elapsedSeconds, courseLightingLevel;
+
+vec2 sampleNoiseTexture(vec2 textureCoordinate) {
+    return texture(noiseTexture, textureCoordinate / 256.0).rg - 0.5;
 }
-void main(){
- vec2 q=uv*2.-1.;
- vec2 ray=(q-lens.wz)/lens.xy;
- if(ray.y>=-.00002){frag=vec4(clouds(q),1.);return;}
- float d=-eye.y/ray.y;
- vec2 horiz=vec2(view.y*ray.x+view.x,view.y-view.x*ray.x);
- vec2 p=eye.xz+d*horiz;
- vec2 u=p*vec2(.48,1.31);
- vec2 a=noise2(u*.33+vec2(time*.11,-time*.29));
- vec2 b=noise2(u*1.5+vec2(-time*.31,time*.82));
- vec2 c=noise2(u*5.1+vec2(time*.68,-time*1.7));
- vec2 e=noise2(u*13.5+vec2(.43,time*3.));
- vec2 slope=(a*.52+b*.46+c*.29+e*.18);
- float farFade=1.-smoothstep(36.,300.,d);
- slope*=.69+.31*farFade;
- vec3 n=normalize(vec3(slope.x*.71,1.,slope.y));
- vec3 v=normalize(vec3(-horiz.x,-ray.y,-horiz.y));
- float f=pow(1.-max(0.,dot(n,v)),3.3);
- float sw=texture(noiseMap,p*.00026).b;
- vec3 base=water*(.68+sw*.48+.24*a.x)+light*vec3(.0,.1,.078)*farFade;
- vec3 refl=clouds(vec2(q.x+slope.x*.18,2.*lens.z-q.y+slope.y*.52));
- vec2 ref=clamp(uv+vec2(.021,.048)*slope,vec2(.002),vec2(.998));
- vec4 m=texture(mirror,ref);
- refl=mix(refl,m.rgb,m.a);
- vec3 color=mix(base,refl,.125+.63*f);
- color+=vec3(.03,.17,.16)*light*max(0.,-slope.y+abs(slope.x)*.43);
- vec3 sun=normalize(vec3(level>.5?-.41:.66,level>.5?.21:.6,1.));
- vec3 h=normalize(v+sun);
- float spec=max(0.,dot(n,h));
- float focus=pow(spec,148.)+.39*pow(spec,18.);
- color+=light*(level>1.5?.32:1.)*focus;
- color+=smoothstep(.31,.61,c.x+b.y*.45+e.x*.28)*vec3(.16,.24,.23)*farFade;
- vec2 diff=p-ship.xz;
- color*=1.-.6*exp(-dot(diff,diff)*.21)*exp(-ship.y*.23);
- color=mix(color,mist,smoothstep(125.,710.,d)*.88);
- frag=vec4(color,1.);
+
+vec3 sampleCloudColor(vec2 normalizedScreenPosition) {
+    float cloudTextureWidth = clamp(
+        projectionParameters.y / projectionParameters.x * 0.335 /
+            (1.0 - projectionParameters.z),
+        0.134,
+        0.50
+    );
+    float cloudTextureX = clamp(
+        0.5 +
+            (normalizedScreenPosition.x - projectionParameters.w) * cloudTextureWidth +
+            cameraYawBasis.x * (0.50 - cloudTextureWidth) * 0.45,
+        0.002,
+        0.998
+    );
+    float verticalHorizonProgress = clamp(
+        1.0 -
+            (normalizedScreenPosition.y - projectionParameters.z) /
+                max(0.1, 1.0 - projectionParameters.z),
+        0.0,
+        1.0
+    );
+    float cloudTextureTop =
+        courseLightingLevel < 0.5 ? 1.0 : (courseLightingLevel < 1.5 ? 419.0 : 837.0);
+    float cloudTextureHorizon =
+        courseLightingLevel < 0.5 ? 382.0 : (courseLightingLevel < 1.5 ? 784.0 : 1199.0);
+    float cloudTextureY =
+        mix(cloudTextureTop + 2.0, cloudTextureHorizon, verticalHorizonProgress) / 1254.0;
+    return texture(skyTexture, vec2(cloudTextureX, cloudTextureY)).rgb;
+}
+
+void main() {
+    vec2 normalizedScreenPosition = textureCoordinate * 2.0 - 1.0;
+    vec2 viewRay = (normalizedScreenPosition - projectionParameters.wz) / projectionParameters.xy;
+    if (viewRay.y >= -0.00002) {
+        fragmentColor = vec4(sampleCloudColor(normalizedScreenPosition), 1.0);
+        return;
+    }
+
+    float distanceToWater = -cameraPosition.y / viewRay.y;
+    vec2 horizontalViewDirection = vec2(
+        cameraYawBasis.y * viewRay.x + cameraYawBasis.x,
+        cameraYawBasis.y - cameraYawBasis.x * viewRay.x
+    );
+    vec2 waterWorldPosition = cameraPosition.xz + distanceToWater * horizontalViewDirection;
+    vec2 waterNoiseCoordinate = waterWorldPosition * vec2(0.48, 1.31);
+    vec2 largeWaveNoise = sampleNoiseTexture(
+        waterNoiseCoordinate * 0.33 + vec2(elapsedSeconds * 0.11, -elapsedSeconds * 0.29)
+    );
+    vec2 mediumWaveNoise = sampleNoiseTexture(
+        waterNoiseCoordinate * 1.5 + vec2(-elapsedSeconds * 0.31, elapsedSeconds * 0.82)
+    );
+    vec2 smallWaveNoise = sampleNoiseTexture(
+        waterNoiseCoordinate * 5.1 + vec2(elapsedSeconds * 0.68, -elapsedSeconds * 1.7)
+    );
+    vec2 fineWaveNoise = sampleNoiseTexture(
+        waterNoiseCoordinate * 13.5 + vec2(0.43, elapsedSeconds * 3.0)
+    );
+    vec2 waterSlope =
+        largeWaveNoise * 0.52 + mediumWaveNoise * 0.46 + smallWaveNoise * 0.29 + fineWaveNoise * 0.18;
+    float distanceFade = 1.0 - smoothstep(36.0, 300.0, distanceToWater);
+    waterSlope *= 0.69 + 0.31 * distanceFade;
+
+    vec3 waterSurfaceNormal = normalize(vec3(waterSlope.x * 0.71, 1.0, waterSlope.y));
+    vec3 viewDirection = normalize(
+        vec3(-horizontalViewDirection.x, -viewRay.y, -horizontalViewDirection.y)
+    );
+    float fresnelReflection = pow(1.0 - max(0.0, dot(waterSurfaceNormal, viewDirection)), 3.3);
+    float waterNoiseBrightness = texture(noiseTexture, waterWorldPosition * 0.00026).b;
+    vec3 baseWaterColor =
+        waterColor * (0.68 + waterNoiseBrightness * 0.48 + 0.24 * largeWaveNoise.x) +
+        lightingMultipliers * vec3(0.0, 0.1, 0.078) * distanceFade;
+    vec3 reflectedSkyColor = sampleCloudColor(
+        vec2(
+            normalizedScreenPosition.x + waterSlope.x * 0.18,
+            2.0 * projectionParameters.z - normalizedScreenPosition.y + waterSlope.y * 0.52
+        )
+    );
+    vec2 reflectionScreenPosition = clamp(
+        textureCoordinate + vec2(0.021, 0.048) * waterSlope,
+        vec2(0.002),
+        vec2(0.998)
+    );
+    vec4 reflectedSurface = texture(reflectionTexture, reflectionScreenPosition);
+    reflectedSkyColor = mix(reflectedSkyColor, reflectedSurface.rgb, reflectedSurface.a);
+    vec3 shadedWaterColor = mix(
+        baseWaterColor,
+        reflectedSkyColor,
+        0.125 + 0.63 * fresnelReflection
+    );
+    shadedWaterColor +=
+        vec3(0.03, 0.17, 0.16) *
+        lightingMultipliers *
+        max(0.0, -waterSlope.y + abs(waterSlope.x) * 0.43);
+
+    vec3 sunlightDirection = normalize(vec3(
+        courseLightingLevel > 0.5 ? -0.41 : 0.66,
+        courseLightingLevel > 0.5 ? 0.21 : 0.6,
+        1.0
+    ));
+    vec3 halfwayDirection = normalize(viewDirection + sunlightDirection);
+    float specularAlignment = max(0.0, dot(waterSurfaceNormal, halfwayDirection));
+    float sunHighlight = pow(specularAlignment, 148.0) + 0.39 * pow(specularAlignment, 18.0);
+    shadedWaterColor +=
+        lightingMultipliers * (courseLightingLevel > 1.5 ? 0.32 : 1.0) * sunHighlight;
+    shadedWaterColor +=
+        smoothstep(
+            0.31,
+            0.61,
+            smallWaveNoise.x + mediumWaveNoise.y * 0.45 + fineWaveNoise.x * 0.28
+        ) *
+        vec3(0.16, 0.24, 0.23) * distanceFade;
+
+    vec2 distanceFromShip = waterWorldPosition - shipPosition.xz;
+    shadedWaterColor *=
+        1.0 -
+        0.6 * exp(-dot(distanceFromShip, distanceFromShip) * 0.21) *
+            exp(-shipPosition.y * 0.23);
+    shadedWaterColor = mix(
+        shadedWaterColor,
+        mistColor,
+        smoothstep(125.0, 710.0, distanceToWater) * 0.88
+    );
+    fragmentColor = vec4(shadedWaterColor, 1.0);
 }`;
-const atlas = new Image();
-atlas.src = new URL("./assets/horizons.webp", import.meta.url).href;
+const horizonTextureAtlas = new Image();
+horizonTextureAtlas.src = new URL("./assets/horizons.webp", import.meta.url).href;
 const hangarCourse = new Course(0);
-function buildProgram(g: WebGL2RenderingContext, vs: string, fs: string): Program {
-    const pr = g.createProgram();
-    const shaders: [number, string][] = [
-        [g.VERTEX_SHADER, vs],
-        [g.FRAGMENT_SHADER, fs],
-    ];
-    for (let [type, code] of shaders) {
-        let shader = g.createShader(type);
-        g.shaderSource(shader, code);
-        g.compileShader(shader);
-        if (!g.getShaderParameter(shader, g.COMPILE_STATUS))
-            throw new Error(g.getShaderInfoLog(shader));
-        g.attachShader(pr, shader);
-        g.deleteShader(shader);
-    }
-    g.linkProgram(pr);
-    if (!g.getProgramParameter(pr, g.LINK_STATUS)) throw new Error(g.getProgramInfoLog(pr));
-    let u: Program = { program: pr };
-    for (let j = 0; j < g.getProgramParameter(pr, g.ACTIVE_UNIFORMS); j++) {
-        let name = g.getActiveUniform(pr, j).name;
-        u[name] = g.getUniformLocation(pr, name);
-    }
-    return u;
+function getProgramUniform(
+    programInfo: WebGLProgramInfo,
+    uniformName: string,
+): WebGLUniformLocation | null {
+    return programInfo.uniformLocations.get(uniformName) ?? null;
 }
-class Renderer {
+
+function buildWebGLProgram(
+    renderingContext: WebGL2RenderingContext,
+    vertexShaderSource: string,
+    fragmentShaderSource: string,
+): WebGLProgramInfo {
+    const linkedProgram = renderingContext.createProgram();
+    if (!linkedProgram) {
+        throw new Error("The browser could not create a WebGL program.");
+    }
+
+    const shaderStages: [shaderType: number, shaderSource: string][] = [
+        [renderingContext.VERTEX_SHADER, vertexShaderSource],
+        [renderingContext.FRAGMENT_SHADER, fragmentShaderSource],
+    ];
+
+    for (const shaderStage of shaderStages) {
+        const shader = renderingContext.createShader(shaderStage[0]);
+        if (!shader) {
+            throw new Error("The browser could not create a WebGL shader.");
+        }
+
+        renderingContext.shaderSource(shader, shaderStage[1]);
+        renderingContext.compileShader(shader);
+        if (!renderingContext.getShaderParameter(shader, renderingContext.COMPILE_STATUS)) {
+            const shaderError = renderingContext.getShaderInfoLog(shader);
+            renderingContext.deleteShader(shader);
+            throw new Error(shaderError ?? "A WebGL shader failed to compile.");
+        }
+
+        renderingContext.attachShader(linkedProgram, shader);
+        renderingContext.deleteShader(shader);
+    }
+
+    renderingContext.linkProgram(linkedProgram);
+    if (!renderingContext.getProgramParameter(linkedProgram, renderingContext.LINK_STATUS)) {
+        const programError = renderingContext.getProgramInfoLog(linkedProgram);
+        renderingContext.deleteProgram(linkedProgram);
+        throw new Error(programError ?? "A WebGL program failed to link.");
+    }
+
+    const uniformLocations = new Map<string, WebGLUniformLocation | null>();
+    const activeUniformCount = renderingContext.getProgramParameter(
+        linkedProgram,
+        renderingContext.ACTIVE_UNIFORMS,
+    ) as number;
+
+    for (let uniformIndex = 0; uniformIndex < activeUniformCount; uniformIndex++) {
+        const activeUniform = renderingContext.getActiveUniform(linkedProgram, uniformIndex);
+        if (activeUniform) {
+            uniformLocations.set(
+                activeUniform.name,
+                renderingContext.getUniformLocation(linkedProgram, activeUniform.name),
+            );
+        }
+    }
+
+    return { program: linkedProgram, uniformLocations };
+}
+
+class WebGLRenderer {
     canvas: HTMLCanvasElement;
     studio: boolean;
-    meshes: Map<string, Mesh>;
-    chunks: Map<number, Mesh>;
-    scale: number;
-    gl!: WebGL2RenderingContext;
-    main!: Program;
-    ocean!: Program;
-    noise: WebGLTexture | null = null;
-    sky: WebGLTexture | null = null;
-    fb: WebGLFramebuffer | null = null;
-    tex: WebGLTexture | null = null;
-    dep: WebGLRenderbuffer | null = null;
-    loaded = false;
-    w = 0;
-    h = 0;
-    rw = 0;
-    rh = 0;
-    course!: Course;
-    time = 0;
-    eye: Vec3 = [0, 0, 0];
-    s = 0;
-    c = 1;
-    lens: [number, number, number, number] = [0, 0, 0, 0];
-    race!: Race;
-    renderShips: RenderItem[] = [];
+    meshes = new Map<string, Mesh>();
+    courseChunks = new Map<number, Mesh>();
+    scale = 1;
+    gl: WebGL2RenderingContext;
+    mainProgram: WebGLProgramInfo;
+    oceanProgram: WebGLProgramInfo;
+    noiseTexture: WebGLTexture;
+    skyTexture: WebGLTexture;
+    reflectionFramebuffer: WebGLFramebuffer;
+    reflectionTexture: WebGLTexture;
+    reflectionDepthBuffer: WebGLRenderbuffer;
+    hasLoadedHorizonTexture = false;
+    canvasWidth = 0;
+    canvasHeight = 0;
+    reflectionWidth = 0;
+    reflectionHeight = 0;
+    course: Course = hangarCourse;
+    elapsedSeconds = 0;
+    cameraPosition: Vector3 = [0, 0, 0];
+    cameraYawSine = 0;
+    cameraYawCosine = 1;
+    projectionParameters: [number, number, number, number] = [0, 0, 0, 0];
+    race: Race | null = null;
+    sceneRenderOperations: SceneRenderOperation[] = [];
 
     constructor(canvas: HTMLCanvasElement, studio = false) {
         this.canvas = canvas;
         this.studio = studio;
-        this.meshes = new Map();
-        this.chunks = new Map();
-        this.scale = 1;
-        const g = (this.gl = canvas.getContext("webgl2", {
+
+        const renderingContext = canvas.getContext("webgl2", {
             antialias: true,
             alpha: studio,
             powerPreference: "high-performance",
             premultipliedAlpha: false,
-        }));
-        if (!g) throw new Error("WebGL unavailable");
-        this.main = buildProgram(g, meshVS, meshFS);
-        this.ocean = buildProgram(g, oceanVS, oceanFS);
-        this.noise = g.createTexture();
-        g.activeTexture(g.TEXTURE0);
-        g.bindTexture(g.TEXTURE_2D, this.noise);
-        let a = new Uint8Array(256 * 256 * 4),
-            r = randomSource(112);
-        for (let j = 0; j < a.length; j++) a[j] = r() * 256;
-        g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, 256, 256, 0, g.RGBA, g.UNSIGNED_BYTE, a);
-        g.generateMipmap(g.TEXTURE_2D);
-        g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MIN_FILTER, g.LINEAR_MIPMAP_LINEAR);
-        this.sky = g.createTexture();
-        g.activeTexture(g.TEXTURE1);
-        g.bindTexture(g.TEXTURE_2D, this.sky);
-        g.texImage2D(
-            g.TEXTURE_2D,
+        });
+        if (!renderingContext) {
+            throw new Error("WebGL 2 is unavailable.");
+        }
+        this.gl = renderingContext;
+
+        this.mainProgram = buildWebGLProgram(renderingContext, meshVS, meshFS);
+        this.oceanProgram = buildWebGLProgram(renderingContext, oceanVS, oceanFS);
+
+        const noiseTexture = renderingContext.createTexture();
+        const skyTexture = renderingContext.createTexture();
+        const reflectionFramebuffer = renderingContext.createFramebuffer();
+        const reflectionTexture = renderingContext.createTexture();
+        const reflectionDepthBuffer = renderingContext.createRenderbuffer();
+        if (
+            !noiseTexture ||
+            !skyTexture ||
+            !reflectionFramebuffer ||
+            !reflectionTexture ||
+            !reflectionDepthBuffer
+        ) {
+            throw new Error("The browser could not allocate WebGL scene resources.");
+        }
+
+        this.noiseTexture = noiseTexture;
+        this.skyTexture = skyTexture;
+        this.reflectionFramebuffer = reflectionFramebuffer;
+        this.reflectionTexture = reflectionTexture;
+        this.reflectionDepthBuffer = reflectionDepthBuffer;
+
+        renderingContext.activeTexture(renderingContext.TEXTURE0);
+        renderingContext.bindTexture(renderingContext.TEXTURE_2D, this.noiseTexture);
+        const noisePixels = new Uint8Array(256 * 256 * 4);
+        const noiseRandomGenerator = createSeededRandomGenerator(112);
+        for (
+            let pixelChannelIndex = 0;
+            pixelChannelIndex < noisePixels.length;
+            pixelChannelIndex++
+        ) {
+            noisePixels[pixelChannelIndex] = noiseRandomGenerator() * 256;
+        }
+        renderingContext.texImage2D(
+            renderingContext.TEXTURE_2D,
             0,
-            g.RGBA,
+            renderingContext.RGBA,
+            256,
+            256,
+            0,
+            renderingContext.RGBA,
+            renderingContext.UNSIGNED_BYTE,
+            noisePixels,
+        );
+        renderingContext.generateMipmap(renderingContext.TEXTURE_2D);
+        renderingContext.texParameteri(
+            renderingContext.TEXTURE_2D,
+            renderingContext.TEXTURE_MIN_FILTER,
+            renderingContext.LINEAR_MIPMAP_LINEAR,
+        );
+
+        renderingContext.activeTexture(renderingContext.TEXTURE1);
+        renderingContext.bindTexture(renderingContext.TEXTURE_2D, this.skyTexture);
+        renderingContext.texImage2D(
+            renderingContext.TEXTURE_2D,
+            0,
+            renderingContext.RGBA,
             1,
             1,
             0,
-            g.RGBA,
-            g.UNSIGNED_BYTE,
+            renderingContext.RGBA,
+            renderingContext.UNSIGNED_BYTE,
             new Uint8Array([86, 178, 237, 255]),
         );
-        g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MIN_FILTER, g.LINEAR);
-        this.fb = g.createFramebuffer();
-        this.tex = g.createTexture();
-        this.dep = g.createRenderbuffer();
-        this.loadSky();
+        renderingContext.texParameteri(
+            renderingContext.TEXTURE_2D,
+            renderingContext.TEXTURE_MIN_FILTER,
+            renderingContext.LINEAR,
+        );
+
+        this.loadHorizonTexture();
     }
-    loadSky() {
-        const g = this.gl;
-        if (!atlas.complete || !atlas.naturalWidth || this.loaded) return;
-        g.activeTexture(g.TEXTURE1);
-        g.bindTexture(g.TEXTURE_2D, this.sky);
-        g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, g.RGBA, g.UNSIGNED_BYTE, atlas);
-        this.loaded = true;
-    }
-    bind(model: Model): Mesh {
-        const g = this.gl,
-            v = g.createVertexArray(),
-            b = g.createBuffer();
-        g.bindVertexArray(v);
-        g.bindBuffer(g.ARRAY_BUFFER, b);
-        g.bufferData(g.ARRAY_BUFFER, new Float32Array(model.v), g.STATIC_DRAW);
-        for (let i = 0; i < 4; i++) {
-            g.enableVertexAttribArray(i);
-            g.vertexAttribPointer(i, i === 3 ? 1 : 3, g.FLOAT, false, 40, i * 12);
+
+    loadHorizonTexture(): void {
+        if (
+            !horizonTextureAtlas.complete ||
+            !horizonTextureAtlas.naturalWidth ||
+            this.hasLoadedHorizonTexture
+        ) {
+            return;
         }
-        g.bindVertexArray(null);
-        return { v, b, count: model.v.length / 10 };
+
+        this.gl.activeTexture(this.gl.TEXTURE1);
+        this.gl.bindTexture(this.gl.TEXTURE_2D, this.skyTexture);
+        this.gl.texImage2D(
+            this.gl.TEXTURE_2D,
+            0,
+            this.gl.RGBA,
+            this.gl.RGBA,
+            this.gl.UNSIGNED_BYTE,
+            horizonTextureAtlas,
+        );
+        this.hasLoadedHorizonTexture = true;
     }
-    release(model: Mesh): void {
-        this.gl.deleteBuffer(model.b);
-        this.gl.deleteVertexArray(model.v);
-    }
-    asset(key: string, make: () => Model): Mesh {
-        if (!this.meshes.has(key)) this.meshes.set(key, this.bind(make()));
-        return this.meshes.get(key)!;
-    }
-    resize() {
-        const g = this.gl,
-            cv = this.canvas;
-        let dim =
-            min(
-                devicePixelRatio || 1,
-                this.studio ? 2 : 1.65,
-                sqrt(2450000 / (cv.clientWidth * cv.clientHeight)),
-            ) * this.scale;
-        let w = max(2, round(cv.clientWidth * dim)),
-            h = max(2, round(cv.clientHeight * dim));
-        if (w !== this.w || h !== this.h) {
-            this.w = cv.width = w;
-            this.h = cv.height = h;
-            this.rw = round(w * 0.48);
-            this.rh = round(h * 0.48);
-            g.bindFramebuffer(g.FRAMEBUFFER, this.fb);
-            g.activeTexture(g.TEXTURE2);
-            g.bindTexture(g.TEXTURE_2D, this.tex);
-            g.texImage2D(
-                g.TEXTURE_2D,
-                0,
-                g.RGBA,
-                this.rw,
-                this.rh,
-                0,
-                g.RGBA,
-                g.UNSIGNED_BYTE,
-                null,
+
+    bindModel(model: MeshModel): Mesh {
+        const vertexArray = this.gl.createVertexArray();
+        const vertexBuffer = this.gl.createBuffer();
+        if (!vertexArray || !vertexBuffer) {
+            throw new Error("The browser could not allocate a WebGL mesh.");
+        }
+
+        this.gl.bindVertexArray(vertexArray);
+        this.gl.bindBuffer(this.gl.ARRAY_BUFFER, vertexBuffer);
+        this.gl.bufferData(
+            this.gl.ARRAY_BUFFER,
+            new Float32Array(model.vertexData),
+            this.gl.STATIC_DRAW,
+        );
+
+        for (let attributeIndex = 0; attributeIndex < 4; attributeIndex++) {
+            this.gl.enableVertexAttribArray(attributeIndex);
+            this.gl.vertexAttribPointer(
+                attributeIndex,
+                attributeIndex === 3 ? 1 : 3,
+                this.gl.FLOAT,
+                false,
+                40,
+                attributeIndex * 12,
             );
-            g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MIN_FILTER, g.LINEAR);
-            g.texParameteri(g.TEXTURE_2D, g.TEXTURE_WRAP_S, g.CLAMP_TO_EDGE);
-            g.texParameteri(g.TEXTURE_2D, g.TEXTURE_WRAP_T, g.CLAMP_TO_EDGE);
-            g.framebufferTexture2D(g.FRAMEBUFFER, g.COLOR_ATTACHMENT0, g.TEXTURE_2D, this.tex, 0);
-            g.bindRenderbuffer(g.RENDERBUFFER, this.dep);
-            g.renderbufferStorage(g.RENDERBUFFER, g.DEPTH_COMPONENT16, this.rw, this.rh);
-            g.framebufferRenderbuffer(g.FRAMEBUFFER, g.DEPTH_ATTACHMENT, g.RENDERBUFFER, this.dep);
-            g.bindFramebuffer(g.FRAMEBUFFER, null);
+        }
+
+        this.gl.bindVertexArray(null);
+        return {
+            vertexArray,
+            vertexBuffer,
+            vertexCount: model.vertexData.length / 10,
+        };
+    }
+
+    releaseMesh(mesh: Mesh): void {
+        if (mesh.vertexBuffer) {
+            this.gl.deleteBuffer(mesh.vertexBuffer);
+        }
+        if (mesh.vertexArray) {
+            this.gl.deleteVertexArray(mesh.vertexArray);
         }
     }
-    common(prog: Program): void {
-        let g = this.gl;
-        g.useProgram(prog.program);
-        g.uniform3fv(prog.eye, this.eye);
-        g.uniform2f(prog.view, this.s, this.c);
-        g.uniform4fv(prog.lens, this.lens);
-        g.uniform3fv(prog.mist, rgb(this.course.mist));
-        g.uniform3fv(prog.light, this.course.light);
-        g.uniform1i(prog.noiseMap, 0);
-        g.uniform1f(prog.time, this.time);
+
+    getStaticMesh(meshKey: string, createModel: () => MeshModel): Mesh {
+        let mesh = this.meshes.get(meshKey);
+        if (!mesh) {
+            mesh = this.bindModel(createModel());
+            this.meshes.set(meshKey, mesh);
+        }
+
+        return mesh;
     }
-    draw(mesh: Mesh, x = 0, y = 0, z = 0, a = 0, b = 0, c = 0, size = 1): void {
-        let g = this.gl,
-            u = this.main;
-        g.uniform3f(u.offset, x, y, z);
-        g.uniform3f(u.rot, b, a, c);
-        g.uniform1f(u.scale, size);
-        g.bindVertexArray(mesh.v);
-        g.drawArrays(g.TRIANGLES, 0, mesh.count);
+
+    getShipMesh(paintColor: number, isLowDetail: boolean): Mesh {
+        const meshKey = String(paintColor) + (isLowDetail ? "low-detail" : "high-detail");
+        let mesh = this.meshes.get(meshKey);
+        if (!mesh) {
+            mesh = this.bindModel(createSkimmerModel(paintColor, isLowDetail));
+            this.meshes.set(meshKey, mesh);
+        }
+
+        return mesh;
     }
-    shipModel(color: number, simple = false): Mesh {
-        return this.asset(color + (simple ? "ai" : "me"), () => skimmer(color, simple));
+
+    getGateMesh(isAerialGate: boolean): Mesh {
+        const meshKey = isAerialGate ? "aerial-gate" : "water-gate";
+        let mesh = this.meshes.get(meshKey);
+        if (!mesh) {
+            mesh = this.bindModel(createGateModel(isAerialGate));
+            this.meshes.set(meshKey, mesh);
+        }
+
+        return mesh;
     }
-    displayShip(color: number, angle: number, t: number): void {
-        this.resize();
-        let g = this.gl;
+
+    resizeCanvas(): void {
+        const devicePixelRatio = window.devicePixelRatio || 1;
+        const pixelScale =
+            minimum(
+                devicePixelRatio,
+                this.studio ? 2 : 1.65,
+                squareRoot(2450000 / (this.canvas.clientWidth * this.canvas.clientHeight)),
+            ) * this.scale;
+        const nextCanvasWidth = maximum(
+            2,
+            roundToNearestInteger(this.canvas.clientWidth * pixelScale),
+        );
+        const nextCanvasHeight = maximum(
+            2,
+            roundToNearestInteger(this.canvas.clientHeight * pixelScale),
+        );
+
+        if (nextCanvasWidth === this.canvasWidth && nextCanvasHeight === this.canvasHeight) {
+            return;
+        }
+
+        this.canvasWidth = this.canvas.width = nextCanvasWidth;
+        this.canvasHeight = this.canvas.height = nextCanvasHeight;
+        this.reflectionWidth = roundToNearestInteger(nextCanvasWidth * 0.48);
+        this.reflectionHeight = roundToNearestInteger(nextCanvasHeight * 0.48);
+
+        this.gl.bindFramebuffer(this.gl.FRAMEBUFFER, this.reflectionFramebuffer);
+        this.gl.activeTexture(this.gl.TEXTURE2);
+        this.gl.bindTexture(this.gl.TEXTURE_2D, this.reflectionTexture);
+        this.gl.texImage2D(
+            this.gl.TEXTURE_2D,
+            0,
+            this.gl.RGBA,
+            this.reflectionWidth,
+            this.reflectionHeight,
+            0,
+            this.gl.RGBA,
+            this.gl.UNSIGNED_BYTE,
+            null,
+        );
+        this.gl.texParameteri(this.gl.TEXTURE_2D, this.gl.TEXTURE_MIN_FILTER, this.gl.LINEAR);
+        this.gl.texParameteri(this.gl.TEXTURE_2D, this.gl.TEXTURE_WRAP_S, this.gl.CLAMP_TO_EDGE);
+        this.gl.texParameteri(this.gl.TEXTURE_2D, this.gl.TEXTURE_WRAP_T, this.gl.CLAMP_TO_EDGE);
+        this.gl.framebufferTexture2D(
+            this.gl.FRAMEBUFFER,
+            this.gl.COLOR_ATTACHMENT0,
+            this.gl.TEXTURE_2D,
+            this.reflectionTexture,
+            0,
+        );
+        this.gl.bindRenderbuffer(this.gl.RENDERBUFFER, this.reflectionDepthBuffer);
+        this.gl.renderbufferStorage(
+            this.gl.RENDERBUFFER,
+            this.gl.DEPTH_COMPONENT16,
+            this.reflectionWidth,
+            this.reflectionHeight,
+        );
+        this.gl.framebufferRenderbuffer(
+            this.gl.FRAMEBUFFER,
+            this.gl.DEPTH_ATTACHMENT,
+            this.gl.RENDERBUFFER,
+            this.reflectionDepthBuffer,
+        );
+        this.gl.bindFramebuffer(this.gl.FRAMEBUFFER, null);
+    }
+
+    setCommonProgramUniforms(programInfo: WebGLProgramInfo): void {
+        this.gl.useProgram(programInfo.program);
+        this.gl.uniform3fv(getProgramUniform(programInfo, "cameraPosition"), this.cameraPosition);
+        this.gl.uniform2f(
+            getProgramUniform(programInfo, "cameraYawBasis"),
+            this.cameraYawSine,
+            this.cameraYawCosine,
+        );
+        this.gl.uniform4fv(
+            getProgramUniform(programInfo, "projectionParameters"),
+            this.projectionParameters,
+        );
+        this.gl.uniform3fv(
+            getProgramUniform(programInfo, "mistColor"),
+            convertHexColorToNormalizedRgb(this.course.mistColor),
+        );
+        this.gl.uniform3fv(
+            getProgramUniform(programInfo, "lightingMultipliers"),
+            this.course.lightingMultipliers,
+        );
+        this.gl.uniform1i(getProgramUniform(programInfo, "noiseTexture"), 0);
+        this.gl.uniform1f(getProgramUniform(programInfo, "elapsedSeconds"), this.elapsedSeconds);
+    }
+
+    drawMesh(
+        mesh: Mesh,
+        worldPositionX = 0,
+        worldPositionY = 0,
+        worldPositionZ = 0,
+        yawAngleRadians = 0,
+        pitchAngleRadians = 0,
+        rollAngleRadians = 0,
+        modelScale = 1,
+    ): void {
+        this.gl.uniform3f(
+            getProgramUniform(this.mainProgram, "objectTranslation"),
+            worldPositionX,
+            worldPositionY,
+            worldPositionZ,
+        );
+        this.gl.uniform3f(
+            getProgramUniform(this.mainProgram, "objectRotation"),
+            pitchAngleRadians,
+            yawAngleRadians,
+            rollAngleRadians,
+        );
+        this.gl.uniform1f(getProgramUniform(this.mainProgram, "objectScale"), modelScale);
+        this.gl.bindVertexArray(mesh.vertexArray);
+        this.gl.drawArrays(this.gl.TRIANGLES, 0, mesh.vertexCount);
+    }
+
+    renderHangarShip(paintColor: number, yawAngleRadians: number, elapsedSeconds: number): void {
+        this.resizeCanvas();
         this.course = hangarCourse;
-        this.time = t;
-        this.eye = [0, 3.4, -8.6];
-        this.s = 0;
-        this.c = 1;
-        const fy = min(1.73, (this.w / this.h) * 1.07);
-        this.lens = [(fy * 2 * this.h) / this.w, fy * 2, 0.91 * fy, 0];
-        g.viewport(0, 0, this.w, this.h);
-        g.enable(g.DEPTH_TEST);
-        g.clearColor(0, 0, 0, 0);
-        g.clear(g.COLOR_BUFFER_BIT | g.DEPTH_BUFFER_BIT);
-        this.common(this.main);
-        g.uniform1f(this.main.studio, 1);
-        g.uniform1f(this.main.reflection, 1);
-        this.draw(this.shipModel(color), 0, 0, 0, angle, 0.035, sin(t) * 0.035);
-    }
-    prepare(c: Course, z: number): void {
-        if (this.course !== c) {
-            for (let q of this.chunks.values()) this.release(q);
-            this.chunks.clear();
-            this.course = c;
-        }
-        let base = floor((z - 40) / 180) * 180;
-        for (let [key, v] of this.chunks)
-            if (key < base || key > base + 720) {
-                this.release(v);
-                this.chunks.delete(key);
-            }
-        for (let k = 0; k <= 720; k += 180)
-            if (!this.chunks.has(base + k))
-                this.chunks.set(base + k, this.bind(chunkGeometry(c, base + k)));
-    }
-    world(mirror: boolean): void {
-        const gl = this.gl,
-            r = this.race,
-            b = r.ship,
-            c = this.course;
-        this.common(this.main);
-        gl.uniform1f(this.main.reflection, mirror ? -1 : 1);
-        gl.uniform1f(this.main.ghost, 0);
-        gl.enable(gl.DEPTH_TEST);
-        for (const [key, mesh] of this.chunks)
-            if (key < b.z + (mirror ? 210 : 490)) this.draw(mesh);
-        let place = (o: { x: number; z: number }, m: Mesh, y = 0) =>
-            this.draw(m, c.center(o.z) + o.x, y, o.z, Math.atan(c.slope(o.z)) * 0.72);
-        let visible = (o: { z: number }) => o.z > b.z - 14 && o.z < b.z + (mirror ? 140 : 390);
-        for (let o of c.hoops)
-            if (visible(o))
-                place(
-                    o,
-                    this.asset(o.air ? "air" : "sea", () => gateModel(o.air)),
-                    o.h,
-                );
-        for (let o of c.ramps) if (visible(o)) place(o, this.asset("pad", launchPad));
-        for (let o of c.blocks)
-            if (visible(o))
-                place(o, this.asset("block", barrier), 0.1 + sin(this.time * 4 + o.z) * 0.1);
-        if (r.endless && b.z > c.length - 240)
-            place({ z: c.length - 74, x: 0 }, this.asset("portal", portal), 0);
-        if (!r.endless && b.z > c.length - 420)
-            place({ z: c.length, x: 0 }, this.asset("flag", finishLine));
-        if (mirror) return;
-        for (let item of this.renderShips) {
-            let { o, x, y, z, yaw, roll, size } = item;
-            if (o === r.ghost) {
-                gl.uniform1f(this.main.ghost, 1);
-                gl.enable(gl.BLEND);
-                gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-                gl.depthMask(false);
-            }
-            this.draw(this.shipModel(o.paint, o !== b), x, y, z, yaw, o.tilt, roll, size);
-            if (o === r.ghost) {
-                gl.depthMask(true);
-                gl.disable(gl.BLEND);
-                gl.uniform1f(this.main.ghost, 0);
-            }
-        }
-        gl.bindVertexArray(null);
-    }
-    project(
-        x: number,
-        y: number,
-        z: number,
-        w: number,
-        h: number,
-    ): [number, number, number, number] | null {
-        x -= this.eye[0];
-        z -= this.eye[2];
-        y -= this.eye[1];
-        let d = x * this.s + z * this.c;
-        if (d < 0.15) return null;
-        let u = (this.lens[1] * h * 0.5) / d;
-        return [
-            (1 + this.lens[3]) * w * 0.5 + (x * this.c - z * this.s) * u,
-            (1 - this.lens[2]) * h * 0.5 - y * u,
-            u,
-            d,
-        ];
-    }
-    render(r: Race, t: number, staging: number, steady: boolean): void {
-        this.resize();
-        this.loadSky();
-        this.race = r;
-        this.time = t;
-        const b = r.ship,
-            c = r.course,
-            g = this.gl;
-        this.prepare(c, b.z);
-        const sizeRatio = this.w / this.h;
-        let boost = clamp(b.v / 69),
-            x = c.center(b.z) + b.x;
-        let yaw = Math.atan2(c.center(b.z + 32) - c.center(b.z) - b.x * 0.53, 32);
-        this.s = sin(yaw);
-        this.c = cos(yaw);
-        const bounce = wave(b.z, b.x, t),
-            shake = steady ? 0 : r.shake;
-        let baseDist = 10.85 + clamp(1.45 - sizeRatio) * 2.1 + staging * 2.1;
-        let side = clamp(b.dx * 0.072 + b.x * 0.045, -1.65, 1.65) * min(sizeRatio, 1);
-        this.eye = [
-            x - this.s * baseDist - this.c * side + shake * 0.14 * sin(t * 95),
-            4.59 + staging * 1.05 + b.y * 0.8 + bounce * 0.54 + sin(t * 83) * shake * 0.16,
-            b.z - this.c * baseDist + this.s * side,
-        ];
-        let fy = min(0.958 - 0.076 * boost, 1.03 * sizeRatio);
-        this.lens = [
-            (2 * fy) / sizeRatio,
-            fy * 2,
-            0.206 + staging * 0.07 + b.y * 0.0035 - clamp(1 - sizeRatio) * 0.31,
+        this.elapsedSeconds = elapsedSeconds;
+        this.cameraPosition = [0, 3.4, -8.6];
+        this.cameraYawSine = 0;
+        this.cameraYawCosine = 1;
+
+        const verticalFocalScale = minimum(1.73, (this.canvasWidth / this.canvasHeight) * 1.07);
+        this.projectionParameters = [
+            (verticalFocalScale * 2 * this.canvasHeight) / this.canvasWidth,
+            verticalFocalScale * 2,
+            0.91 * verticalFocalScale,
             0,
         ];
-        this.renderShips = [];
-        for (let o of [...r.rivals, b, r.ghost]) {
-            if (!o || o.z < b.z - 5 || o.z > b.z + 260) continue;
-            let sx = c.center(o.z) + o.x,
-                sy = 1.03 + o.y + wave(o.z, o.x, t);
-            let yaw0 = Math.atan(c.slope(o.z)) + 0.017 * o.dx;
-            let size = o === b ? 1 : 0.79;
-            if (o !== b && o.z < b.z + 4 && abs(o.x - b.x) < 4.75 && abs(o.y - b.y) < 2.5) continue;
-            this.renderShips.push({ x: sx, y: sy, z: o.z, o, yaw: yaw0, roll: o.roll, size });
+
+        this.gl.viewport(0, 0, this.canvasWidth, this.canvasHeight);
+        this.gl.enable(this.gl.DEPTH_TEST);
+        this.gl.clearColor(0, 0, 0, 0);
+        this.gl.clear(this.gl.COLOR_BUFFER_BIT | this.gl.DEPTH_BUFFER_BIT);
+        this.setCommonProgramUniforms(this.mainProgram);
+        this.gl.uniform1f(getProgramUniform(this.mainProgram, "isStudioRendering"), 1);
+        this.gl.uniform1f(getProgramUniform(this.mainProgram, "reflectionScale"), 1);
+        this.gl.uniform1f(getProgramUniform(this.mainProgram, "isGhostRendering"), 0);
+        this.drawMesh(
+            this.getShipMesh(paintColor, false),
+            0,
+            0,
+            0,
+            yawAngleRadians,
+            0.035,
+            sine(elapsedSeconds) * 0.035,
+        );
+    }
+
+    prepareCourseGeometry(course: Course, playerDistance: number): void {
+        if (this.course !== course) {
+            for (const mesh of this.courseChunks.values()) {
+                this.releaseMesh(mesh);
+            }
+            this.courseChunks.clear();
+            this.course = course;
         }
-        g.bindFramebuffer(g.FRAMEBUFFER, this.fb);
-        g.viewport(0, 0, this.rw, this.rh);
-        g.clearColor(0, 0, 0, 0);
-        g.clear(g.COLOR_BUFFER_BIT | g.DEPTH_BUFFER_BIT);
-        this.world(true);
-        g.bindFramebuffer(g.FRAMEBUFFER, null);
-        g.viewport(0, 0, this.w, this.h);
-        g.clear(g.COLOR_BUFFER_BIT | g.DEPTH_BUFFER_BIT);
-        g.disable(g.DEPTH_TEST);
-        let u = this.ocean;
-        this.common(u);
-        g.uniform1i(u.sky, 1);
-        g.uniform1i(u.mirror, 2);
-        g.uniform3fv(u.water, rgb(c.ocean));
-        g.uniform3f(u.ship, x, b.y, b.z);
-        g.uniform1f(u.level, c.id);
-        g.bindVertexArray(null);
-        g.drawArrays(g.TRIANGLES, 0, 3);
-        this.world(false);
+
+        const firstChunkDistance = floorToInteger((playerDistance - 40) / 180) * 180;
+        for (const [chunkDistance, mesh] of this.courseChunks) {
+            if (chunkDistance < firstChunkDistance || chunkDistance > firstChunkDistance + 720) {
+                this.releaseMesh(mesh);
+                this.courseChunks.delete(chunkDistance);
+            }
+        }
+
+        for (let chunkOffset = 0; chunkOffset <= 720; chunkOffset += 180) {
+            const chunkDistance = firstChunkDistance + chunkOffset;
+            if (!this.courseChunks.has(chunkDistance)) {
+                this.courseChunks.set(
+                    chunkDistance,
+                    this.bindModel(createCourseChunkModel(course, chunkDistance)),
+                );
+            }
+        }
+    }
+
+    drawCourseMarker(
+        mesh: Mesh,
+        distanceAlongCourse: number,
+        lateralPosition: number,
+        worldPositionY: number,
+    ): void {
+        const worldPositionX =
+            this.course.centerlineOffsetAtDistance(distanceAlongCourse) + lateralPosition;
+        const yawAngleRadians =
+            Math.atan(this.course.centerlineSlopeAtDistance(distanceAlongCourse)) * 0.72;
+        this.drawMesh(mesh, worldPositionX, worldPositionY, distanceAlongCourse, yawAngleRadians);
+    }
+
+    isCourseMarkerVisible(
+        distanceAlongCourse: number,
+        playerDistance: number,
+        isReflectionPass: boolean,
+    ): boolean {
+        return (
+            distanceAlongCourse > playerDistance - 14 &&
+            distanceAlongCourse < playerDistance + (isReflectionPass ? 140 : 390)
+        );
+    }
+
+    appendShipRenderOperation(ship: Ship | null, playerShip: Ship): void {
+        if (
+            !ship ||
+            ship.distanceAlongCourse < playerShip.distanceAlongCourse - 5 ||
+            ship.distanceAlongCourse > playerShip.distanceAlongCourse + 260
+        ) {
+            return;
+        }
+
+        const isPlayerShip = ship === playerShip;
+        if (
+            !isPlayerShip &&
+            ship.distanceAlongCourse < playerShip.distanceAlongCourse + 4 &&
+            absoluteValue(ship.lateralPosition - playerShip.lateralPosition) < 4.75 &&
+            absoluteValue(ship.verticalPosition - playerShip.verticalPosition) < 2.5
+        ) {
+            return;
+        }
+
+        this.sceneRenderOperations.push({
+            ship,
+            worldPositionX:
+                this.course.centerlineOffsetAtDistance(ship.distanceAlongCourse) +
+                ship.lateralPosition,
+            worldPositionY:
+                1.03 +
+                ship.verticalPosition +
+                calculateWaterWaveHeight(
+                    ship.distanceAlongCourse,
+                    ship.lateralPosition,
+                    this.elapsedSeconds,
+                ),
+            worldPositionZ: ship.distanceAlongCourse,
+            yawAngleRadians:
+                Math.atan(this.course.centerlineSlopeAtDistance(ship.distanceAlongCourse)) +
+                0.017 * ship.lateralVelocity,
+            rollAngleRadians: ship.rollAngleRadians,
+            modelScale: isPlayerShip ? 1 : 0.79,
+        });
+    }
+
+    renderWorld(isReflectionPass: boolean): void {
+        const race = this.race;
+        if (!race) {
+            throw new Error("A race must be active before the WebGL world can render.");
+        }
+
+        const playerShip = race.ship;
+        this.setCommonProgramUniforms(this.mainProgram);
+        this.gl.uniform1f(
+            getProgramUniform(this.mainProgram, "reflectionScale"),
+            isReflectionPass ? -1 : 1,
+        );
+        this.gl.uniform1f(getProgramUniform(this.mainProgram, "isStudioRendering"), 0);
+        this.gl.uniform1f(getProgramUniform(this.mainProgram, "isGhostRendering"), 0);
+        this.gl.enable(this.gl.DEPTH_TEST);
+
+        for (const [chunkDistance, mesh] of this.courseChunks) {
+            if (chunkDistance < playerShip.distanceAlongCourse + (isReflectionPass ? 210 : 490)) {
+                this.drawMesh(mesh);
+            }
+        }
+
+        for (const gate of this.course.gates) {
+            if (
+                this.isCourseMarkerVisible(
+                    gate.distanceAlongCourse,
+                    playerShip.distanceAlongCourse,
+                    isReflectionPass,
+                )
+            ) {
+                this.drawCourseMarker(
+                    this.getGateMesh(gate.isAerial),
+                    gate.distanceAlongCourse,
+                    gate.lateralPosition,
+                    gate.centerHeight,
+                );
+            }
+        }
+
+        for (const jumpRamp of this.course.jumpRamps) {
+            if (
+                this.isCourseMarkerVisible(
+                    jumpRamp.distanceAlongCourse,
+                    playerShip.distanceAlongCourse,
+                    isReflectionPass,
+                )
+            ) {
+                this.drawCourseMarker(
+                    this.getStaticMesh("launch-pad", createLaunchPadModel),
+                    jumpRamp.distanceAlongCourse,
+                    jumpRamp.lateralPosition,
+                    0,
+                );
+            }
+        }
+
+        for (const obstacle of this.course.obstacles) {
+            if (
+                this.isCourseMarkerVisible(
+                    obstacle.distanceAlongCourse,
+                    playerShip.distanceAlongCourse,
+                    isReflectionPass,
+                )
+            ) {
+                this.drawCourseMarker(
+                    this.getStaticMesh("barrier", createBarrierModel),
+                    obstacle.distanceAlongCourse,
+                    obstacle.lateralPosition,
+                    0.1 + sine(this.elapsedSeconds * 4 + obstacle.distanceAlongCourse) * 0.1,
+                );
+            }
+        }
+
+        if (race.isEndlessRun && playerShip.distanceAlongCourse > this.course.courseLength - 240) {
+            this.drawCourseMarker(
+                this.getStaticMesh("endless-portal", createPortalModel),
+                this.course.courseLength - 74,
+                0,
+                0,
+            );
+        }
+
+        if (!race.isEndlessRun && playerShip.distanceAlongCourse > this.course.courseLength - 420) {
+            this.drawCourseMarker(
+                this.getStaticMesh("finish-line", createFinishLineModel),
+                this.course.courseLength,
+                0,
+                0,
+            );
+        }
+
+        if (isReflectionPass) {
+            return;
+        }
+
+        for (const renderOperation of this.sceneRenderOperations) {
+            const isGhostShip = renderOperation.ship === race.ghostShip;
+            if (isGhostShip) {
+                this.gl.uniform1f(getProgramUniform(this.mainProgram, "isGhostRendering"), 1);
+                this.gl.enable(this.gl.BLEND);
+                this.gl.blendFunc(this.gl.SRC_ALPHA, this.gl.ONE_MINUS_SRC_ALPHA);
+                this.gl.depthMask(false);
+            }
+
+            this.drawMesh(
+                this.getShipMesh(
+                    renderOperation.ship.paintColor,
+                    renderOperation.ship !== playerShip,
+                ),
+                renderOperation.worldPositionX,
+                renderOperation.worldPositionY,
+                renderOperation.worldPositionZ,
+                renderOperation.yawAngleRadians,
+                renderOperation.ship.pitchAngleRadians,
+                renderOperation.rollAngleRadians,
+                renderOperation.modelScale,
+            );
+
+            if (isGhostShip) {
+                this.gl.depthMask(true);
+                this.gl.disable(this.gl.BLEND);
+                this.gl.uniform1f(getProgramUniform(this.mainProgram, "isGhostRendering"), 0);
+            }
+        }
+
+        this.gl.bindVertexArray(null);
+    }
+
+    projectToScreen(
+        worldPositionX: number,
+        worldPositionY: number,
+        worldPositionZ: number,
+        viewportWidth: number,
+        viewportHeight: number,
+    ):
+        | [screenPositionX: number, screenPositionY: number, pixelScale: number, distance: number]
+        | null {
+        const relativePositionX = worldPositionX - this.cameraPosition[0];
+        const relativePositionY = worldPositionY - this.cameraPosition[1];
+        const relativePositionZ = worldPositionZ - this.cameraPosition[2];
+        const cameraDepth =
+            relativePositionX * this.cameraYawSine + relativePositionZ * this.cameraYawCosine;
+        if (cameraDepth < 0.15) {
+            return null;
+        }
+
+        const pixelScale = (this.projectionParameters[1] * viewportHeight * 0.5) / cameraDepth;
+        return [
+            (1 + this.projectionParameters[3]) * viewportWidth * 0.5 +
+                (relativePositionX * this.cameraYawCosine -
+                    relativePositionZ * this.cameraYawSine) *
+                    pixelScale,
+            (1 - this.projectionParameters[2]) * viewportHeight * 0.5 -
+                relativePositionY * pixelScale,
+            pixelScale,
+            cameraDepth,
+        ];
+    }
+
+    render(race: Race, elapsedSeconds: number, staging: number, isSteadyCamera: boolean): void {
+        this.resizeCanvas();
+        this.loadHorizonTexture();
+        this.race = race;
+        this.elapsedSeconds = elapsedSeconds;
+
+        const playerShip = race.ship;
+        const course = race.course;
+        const sizeRatio = this.canvasWidth / this.canvasHeight;
+        this.prepareCourseGeometry(course, playerShip.distanceAlongCourse);
+
+        const boostStrength = clampToRange(playerShip.forwardSpeed / 69);
+        const playerWorldPositionX =
+            course.centerlineOffsetAtDistance(playerShip.distanceAlongCourse) +
+            playerShip.lateralPosition;
+        const cameraYawRadians = arctangent2(
+            course.centerlineOffsetAtDistance(playerShip.distanceAlongCourse + 32) -
+                course.centerlineOffsetAtDistance(playerShip.distanceAlongCourse) -
+                playerShip.lateralPosition * 0.53,
+            32,
+        );
+        this.cameraYawSine = sine(cameraYawRadians);
+        this.cameraYawCosine = cosine(cameraYawRadians);
+
+        const screenShake = isSteadyCamera ? 0 : race.screenShake;
+        const cameraDistance = 10.85 + clampToRange(1.45 - sizeRatio) * 2.1 + staging * 2.1;
+        const cameraSideOffset =
+            clampToRange(
+                playerShip.lateralVelocity * 0.072 + playerShip.lateralPosition * 0.045,
+                -1.65,
+                1.65,
+            ) * minimum(sizeRatio, 1);
+        this.cameraPosition = [
+            playerWorldPositionX -
+                this.cameraYawSine * cameraDistance -
+                this.cameraYawCosine * cameraSideOffset +
+                screenShake * 0.14 * sine(elapsedSeconds * 95),
+            4.59 +
+                staging * 1.05 +
+                playerShip.verticalPosition * 0.8 +
+                calculateWaterWaveHeight(
+                    playerShip.distanceAlongCourse,
+                    playerShip.lateralPosition,
+                    elapsedSeconds,
+                ) *
+                    0.54 +
+                sine(elapsedSeconds * 83) * screenShake * 0.16,
+            playerShip.distanceAlongCourse -
+                this.cameraYawCosine * cameraDistance +
+                this.cameraYawSine * cameraSideOffset,
+        ];
+
+        const verticalFocalScale = minimum(0.958 - 0.076 * boostStrength, 1.03 * sizeRatio);
+        this.projectionParameters = [
+            (2 * verticalFocalScale) / sizeRatio,
+            verticalFocalScale * 2,
+            0.206 +
+                staging * 0.07 +
+                playerShip.verticalPosition * 0.0035 -
+                clampToRange(1 - sizeRatio) * 0.31,
+            0,
+        ];
+
+        this.sceneRenderOperations = [];
+        for (const rivalShip of race.rivalShips) {
+            this.appendShipRenderOperation(rivalShip, playerShip);
+        }
+        this.appendShipRenderOperation(playerShip, playerShip);
+        this.appendShipRenderOperation(race.ghostShip, playerShip);
+
+        this.gl.bindFramebuffer(this.gl.FRAMEBUFFER, this.reflectionFramebuffer);
+        this.gl.viewport(0, 0, this.reflectionWidth, this.reflectionHeight);
+        this.gl.clearColor(0, 0, 0, 0);
+        this.gl.clear(this.gl.COLOR_BUFFER_BIT | this.gl.DEPTH_BUFFER_BIT);
+        this.renderWorld(true);
+
+        this.gl.bindFramebuffer(this.gl.FRAMEBUFFER, null);
+        this.gl.viewport(0, 0, this.canvasWidth, this.canvasHeight);
+        this.gl.clear(this.gl.COLOR_BUFFER_BIT | this.gl.DEPTH_BUFFER_BIT);
+        this.gl.disable(this.gl.DEPTH_TEST);
+        this.setCommonProgramUniforms(this.oceanProgram);
+        this.gl.uniform1i(getProgramUniform(this.oceanProgram, "skyTexture"), 1);
+        this.gl.uniform1i(getProgramUniform(this.oceanProgram, "reflectionTexture"), 2);
+        this.gl.uniform3fv(
+            getProgramUniform(this.oceanProgram, "waterColor"),
+            convertHexColorToNormalizedRgb(course.oceanColor),
+        );
+        this.gl.uniform3f(
+            getProgramUniform(this.oceanProgram, "shipPosition"),
+            playerWorldPositionX,
+            playerShip.verticalPosition,
+            playerShip.distanceAlongCourse,
+        );
+        this.gl.uniform1f(
+            getProgramUniform(this.oceanProgram, "courseLightingLevel"),
+            course.courseIndex,
+        );
+        this.gl.bindVertexArray(null);
+        this.gl.drawArrays(this.gl.TRIANGLES, 0, 3);
+        this.renderWorld(false);
     }
 }
 
-export { Renderer, atlas, rgb, skimmer, spraySeed };
+export {
+    WebGLRenderer,
+    convertHexColorToNormalizedRgb,
+    createSkimmerModel,
+    horizonTextureAtlas,
+    sprayParticleSeeds,
+};
