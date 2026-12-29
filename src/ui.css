@@ -57,84 +57,84 @@ body {
     mask-size: contain;
 }
 .icon.sound {
-    -webkit-mask-image: url("./assets/icons/sound.svg?no-inline");
-    mask-image: url("./assets/icons/sound.svg?no-inline");
+    -webkit-mask-image: url("./assets/icons/sound.svg");
+    mask-image: url("./assets/icons/sound.svg");
 }
 .icon.mute {
-    -webkit-mask-image: url("./assets/icons/mute.svg?no-inline");
-    mask-image: url("./assets/icons/mute.svg?no-inline");
+    -webkit-mask-image: url("./assets/icons/mute.svg");
+    mask-image: url("./assets/icons/mute.svg");
 }
 .icon.full {
-    -webkit-mask-image: url("./assets/icons/full.svg?no-inline");
-    mask-image: url("./assets/icons/full.svg?no-inline");
+    -webkit-mask-image: url("./assets/icons/full.svg");
+    mask-image: url("./assets/icons/full.svg");
 }
 .icon.small {
-    -webkit-mask-image: url("./assets/icons/small.svg?no-inline");
-    mask-image: url("./assets/icons/small.svg?no-inline");
+    -webkit-mask-image: url("./assets/icons/small.svg");
+    mask-image: url("./assets/icons/small.svg");
 }
 .icon.prize {
-    -webkit-mask-image: url("./assets/icons/prize.svg?no-inline");
-    mask-image: url("./assets/icons/prize.svg?no-inline");
+    -webkit-mask-image: url("./assets/icons/prize.svg");
+    mask-image: url("./assets/icons/prize.svg");
 }
 .icon.flag {
-    -webkit-mask-image: url("./assets/icons/flag.svg?no-inline");
-    mask-image: url("./assets/icons/flag.svg?no-inline");
+    -webkit-mask-image: url("./assets/icons/flag.svg");
+    mask-image: url("./assets/icons/flag.svg");
 }
 .icon.jet {
-    -webkit-mask-image: url("./assets/icons/jet.svg?no-inline");
-    mask-image: url("./assets/icons/jet.svg?no-inline");
+    -webkit-mask-image: url("./assets/icons/jet.svg");
+    mask-image: url("./assets/icons/jet.svg");
 }
 .icon.gamepad {
-    -webkit-mask-image: url("./assets/icons/gamepad.svg?no-inline");
-    mask-image: url("./assets/icons/gamepad.svg?no-inline");
+    -webkit-mask-image: url("./assets/icons/gamepad.svg");
+    mask-image: url("./assets/icons/gamepad.svg");
 }
 .icon.close {
-    -webkit-mask-image: url("./assets/icons/close.svg?no-inline");
-    mask-image: url("./assets/icons/close.svg?no-inline");
+    -webkit-mask-image: url("./assets/icons/close.svg");
+    mask-image: url("./assets/icons/close.svg");
 }
 .icon.back {
-    -webkit-mask-image: url("./assets/icons/back.svg?no-inline");
-    mask-image: url("./assets/icons/back.svg?no-inline");
+    -webkit-mask-image: url("./assets/icons/back.svg");
+    mask-image: url("./assets/icons/back.svg");
 }
 .icon.next {
-    -webkit-mask-image: url("./assets/icons/next.svg?no-inline");
-    mask-image: url("./assets/icons/next.svg?no-inline");
+    -webkit-mask-image: url("./assets/icons/next.svg");
+    mask-image: url("./assets/icons/next.svg");
 }
 .icon.time {
-    -webkit-mask-image: url("./assets/icons/time.svg?no-inline");
-    mask-image: url("./assets/icons/time.svg?no-inline");
+    -webkit-mask-image: url("./assets/icons/time.svg");
+    mask-image: url("./assets/icons/time.svg");
 }
 .icon.start {
-    -webkit-mask-image: url("./assets/icons/start.svg?no-inline");
-    mask-image: url("./assets/icons/start.svg?no-inline");
+    -webkit-mask-image: url("./assets/icons/start.svg");
+    mask-image: url("./assets/icons/start.svg");
 }
 .icon.pause {
-    -webkit-mask-image: url("./assets/icons/pause.svg?no-inline");
-    mask-image: url("./assets/icons/pause.svg?no-inline");
+    -webkit-mask-image: url("./assets/icons/pause.svg");
+    mask-image: url("./assets/icons/pause.svg");
 }
 .icon.bolt {
-    -webkit-mask-image: url("./assets/icons/bolt.svg?no-inline");
-    mask-image: url("./assets/icons/bolt.svg?no-inline");
+    -webkit-mask-image: url("./assets/icons/bolt.svg");
+    mask-image: url("./assets/icons/bolt.svg");
 }
 .icon.check {
-    -webkit-mask-image: url("./assets/icons/check.svg?no-inline");
-    mask-image: url("./assets/icons/check.svg?no-inline");
+    -webkit-mask-image: url("./assets/icons/check.svg");
+    mask-image: url("./assets/icons/check.svg");
 }
 .icon.lock {
-    -webkit-mask-image: url("./assets/icons/lock.svg?no-inline");
-    mask-image: url("./assets/icons/lock.svg?no-inline");
+    -webkit-mask-image: url("./assets/icons/lock.svg");
+    mask-image: url("./assets/icons/lock.svg");
 }
 .icon.repeat {
-    -webkit-mask-image: url("./assets/icons/repeat.svg?no-inline");
-    mask-image: url("./assets/icons/repeat.svg?no-inline");
+    -webkit-mask-image: url("./assets/icons/repeat.svg");
+    mask-image: url("./assets/icons/repeat.svg");
 }
 .icon.home {
-    -webkit-mask-image: url("./assets/icons/home.svg?no-inline");
-    mask-image: url("./assets/icons/home.svg?no-inline");
+    -webkit-mask-image: url("./assets/icons/home.svg");
+    mask-image: url("./assets/icons/home.svg");
 }
 .icon.route {
-    -webkit-mask-image: url("./assets/icons/route.svg?no-inline");
-    mask-image: url("./assets/icons/route.svg?no-inline");
+    -webkit-mask-image: url("./assets/icons/route.svg");
+    mask-image: url("./assets/icons/route.svg");
 }
 button {
     font: inherit;
