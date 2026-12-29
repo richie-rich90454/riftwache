@@ -1,0 +1,18 @@
+name: Question
+description: Ask a question about gameplay, setup, or the repository.
+title: "[Question]: "
+body:
+    - type: textarea
+      id: question
+      attributes:
+          label: What would you like to know?
+          description: Include the game mode, setup step, or file you are asking about.
+      validations:
+          required: true
+    - type: textarea
+      id: tried
+      attributes:
+          label: What have you tried?
+          description: Include any relevant browser or operating-system details.
+      validations:
+          required: false
