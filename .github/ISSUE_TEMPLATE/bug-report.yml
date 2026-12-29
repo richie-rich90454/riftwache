@@ -1,0 +1,55 @@
+name: Bug report
+description: Report a reproducible problem with the game or its build.
+title: "[Bug]: "
+body:
+    - type: markdown
+      attributes:
+          value: Share only information needed to reproduce the problem. Do not include private save data.
+    - type: textarea
+      id: summary
+      attributes:
+          label: What happened?
+          description: Describe the problem and where it occurred.
+      validations:
+          required: true
+    - type: textarea
+      id: steps
+      attributes:
+          label: Steps to reproduce
+          description: List the actions that reliably trigger the problem.
+          placeholder: "1. Open ...\n2. Select ...\n3. Observe ..."
+      validations:
+          required: true
+    - type: textarea
+      id: expected
+      attributes:
+          label: Expected and actual behavior
+          description: What did you expect, and what happened instead?
+      validations:
+          required: true
+    - type: dropdown
+      id: browser
+      attributes:
+          label: Browser
+          options:
+              - Chrome
+              - Edge
+              - Firefox
+              - Safari
+              - Other
+      validations:
+          required: true
+    - type: input
+      id: browser-version
+      attributes:
+          label: Browser and operating-system version
+          description: Include versions if known.
+      validations:
+          required: false
+    - type: textarea
+      id: evidence
+      attributes:
+          label: Logs or screenshots
+          description: Add a screenshot or console error when it helps reproduce the problem.
+      validations:
+          required: false
