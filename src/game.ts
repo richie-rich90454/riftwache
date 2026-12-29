@@ -1,12 +1,34 @@
-import { Lite } from "./lite.ts";
-import { effects, sizeFx, Sound, sparks } from "./effects.ts";
-import { Course, paints, Race, rankString, timeString, tracks } from "./race.ts";
+import { SoftwareRenderer } from "./software-renderer.ts";
+import {
+    AudioManager,
+    drawGameEffects,
+    drawSpeedParticles,
+    resizeEffectsCanvas,
+} from "./effects.ts";
+import {
+    Course,
+    courseDefinitions,
+    formatOrdinalRank,
+    formatRaceTime,
+    Race,
+    shipPaints,
+} from "./race.ts";
 import type { RaceEvent } from "./race.ts";
-import { abs, clamp, floor, max, min, mix, round } from "./math.ts";
-import { Renderer } from "./graphics.ts";
+import {
+    absoluteValue,
+    clampToRange,
+    floorToInteger,
+    interpolateLinearly,
+    maximum,
+    minimum,
+    roundToNearestInteger,
+} from "./math.ts";
+import { WebGLRenderer } from "./graphics.ts";
 
-type SaveData = {
-    times?: Record<string, { race?: number; trial?: number; place?: number }>;
+type SavedCourseTimes = { race?: number; trial?: number; place?: number };
+type SavedGameData = {
+    // These keys are the v3 local-storage schema and must stay stable for existing saves.
+    times?: Record<string, SavedCourseTimes>;
     ghosts?: Record<string, number[]>;
     track?: number;
     mode?: number;
@@ -20,477 +42,827 @@ type SaveData = {
     speed?: number;
     high?: number;
 };
-type CustomSteer = { id: number; x: number; base: number; target: number };
+type GameModeIndex = 0 | 1 | 2;
+type ScreenState = "menu" | "transition" | "count" | "racing" | "paused" | "coast" | "results";
+type DialogName = "" | "how" | "tracks" | "records" | "hangar" | "paused" | "results";
+type GameElement = HTMLElement & { disabled?: boolean };
+type CustomSteering = {
+    pointerId: number;
+    startPointerClientX: number;
+    startingLateralPosition: number;
+    targetLateralPosition: number;
+};
+type PlayerInput = { steeringInput: number; isBoosting: boolean };
 
-const $ = (id: string): HTMLElement & { disabled?: boolean } =>
-        document.getElementById(id) as HTMLElement & { disabled?: boolean },
-    $all = (s: string): HTMLElement[] => Array.from(document.querySelectorAll<HTMLElement>(s));
-const ui = Object.fromEntries($all("[id]").map((el) => [el.id, el])) as Record<
-    string,
-    HTMLElement & { disabled?: boolean }
->;
-const symbol = (id: string): string => '<span class="icon ' + id + '" aria-hidden="true"></span>';
-const touch = () => matchMedia("(pointer:coarse)").matches || innerWidth <= 780;
-const calm = matchMedia("(prefers-reduced-motion:reduce)").matches;
-let memory: SaveData = {},
-    storage = true;
+function getRequiredElement(elementId: string): GameElement {
+    const element = document.getElementById(elementId);
+
+    if (!element) {
+        throw new Error(`Required game interface element "${elementId}" was not found.`);
+    }
+
+    return element;
+}
+
+function findElementById(elementId: string): GameElement | null {
+    return document.getElementById(elementId);
+}
+
+function getRequiredCanvasElement(elementId: string): HTMLCanvasElement {
+    const element = getRequiredElement(elementId);
+
+    if (!(element instanceof HTMLCanvasElement)) {
+        throw new Error(`Required game canvas "${elementId}" is not a canvas element.`);
+    }
+
+    return element;
+}
+
+function getElementsMatching(selector: string): HTMLElement[] {
+    return Array.from(document.querySelectorAll<HTMLElement>(selector));
+}
+
+function getRequiredChildElement(parent: ParentNode, selector: string): HTMLElement {
+    const childElement = parent.querySelector<HTMLElement>(selector);
+
+    if (!childElement) {
+        throw new Error(`Required game interface child "${selector}" was not found.`);
+    }
+
+    return childElement;
+}
+
+const uiElements: Record<string, GameElement> = {};
+
+for (const element of document.querySelectorAll<GameElement>("[id]")) {
+    uiElements[element.id] = element;
+}
+
+function createIconMarkup(iconName: string): string {
+    return '<span class="icon ' + iconName + '" aria-hidden="true"></span>';
+}
+
+function isTouchInputAvailable(): boolean {
+    return matchMedia("(pointer:coarse)").matches || innerWidth <= 780;
+}
+
+const prefersReducedMotion = matchMedia("(prefers-reduced-motion:reduce)").matches;
+let savedGameData: SavedGameData = {};
+let isStorageAvailable = true;
+
 try {
-    memory =
+    savedGameData =
         JSON.parse(
             localStorage.getItem("riftwache.v3") || localStorage.getItem("riftwake.v3") || "{}",
         ) || {};
-} catch (e) {
-    storage = false;
+} catch {
+    isStorageAvailable = false;
 }
-function save() {
+
+function saveGameData(): void {
     try {
-        localStorage.setItem("riftwache.v3", JSON.stringify(memory));
-    } catch (e) {
-        storage = false;
+        localStorage.setItem("riftwache.v3", JSON.stringify(savedGameData));
+    } catch {
+        isStorageAvailable = false;
     }
 }
-const times = (memory.times ??= {}),
-    ghostRuns = (memory.ghosts ??= {});
-let courseId = tracks[memory.track] ? memory.track : 0,
-    mode = [1, 2].includes(memory.mode) ? memory.mode : 0;
-let paint = paints[memory.paint] ? memory.paint : 0,
-    draftPaint = paint;
-let state = "menu",
-    dialog = "",
-    race: Race | null = null,
-    renderer: Renderer | Lite | null = null,
-    studio: Renderer | Lite | null = null,
-    studioCV: HTMLCanvasElement | null = null;
-let sound = new Sound(memory.audio !== false);
-let angle = 0.59,
-    dragShip = false,
-    dragX = 0;
-let count = 0,
-    previousTick = -1,
-    phase = 0,
-    stopTime = 0,
-    played = 0,
-    lastNow = performance.now(),
-    accumulator = 0;
-let time = 0,
-    eventText = "",
-    eventUntil = 0,
-    ready = false,
-    noticeColor = "";
-let held = new Set<string>(),
-    pointers = new Map<number, string>(),
-    customSteer: CustomSteer | null = null,
-    boostTap = 0;
-const clockStep = 1 / 120,
-    trial = () => mode === 1,
-    endless = () => mode === 2,
-    modeName = () => (endless() ? "Rift run" : trial() ? "Time trial" : "Fleet race");
-const achieved = (i: number): boolean =>
-    paints[i].free || [false, false, false, !!memory.finished, !!memory.expert, !!memory.won][i];
-function controlName(el: HTMLElement, icon: string, label: string): void {
-    el.innerHTML = symbol(icon);
-    el.title = label;
-    el.setAttribute("aria-label", label);
+
+const courseTimes = (savedGameData.times ??= {});
+const ghostSamplesByCourse = (savedGameData.ghosts ??= {});
+let selectedCourseIndex =
+    savedGameData.track !== undefined && courseDefinitions[savedGameData.track]
+        ? savedGameData.track
+        : 0;
+let selectedGameMode: GameModeIndex = isGameModeIndex(savedGameData.mode) ? savedGameData.mode : 0;
+let selectedPaintIndex =
+    savedGameData.paint !== undefined && shipPaints[savedGameData.paint] ? savedGameData.paint : 0;
+let pendingPaintIndex = selectedPaintIndex;
+let screenState: ScreenState = "menu";
+let activeDialogName: DialogName = "";
+let currentRace: Race | null = null;
+let activeRenderer: WebGLRenderer | SoftwareRenderer | null = null;
+let hangarRenderer: WebGLRenderer | SoftwareRenderer | null = null;
+let hangarCanvas: HTMLCanvasElement | null = null;
+let audioManager = new AudioManager(savedGameData.audio !== false);
+let shipDisplayAngleRadians = 0.59;
+let isShipBeingDragged = false;
+let shipDragStartClientX = 0;
+let countdownSeconds = 0;
+let previousCountdownNumber = -1;
+let speedParticlePhaseSeconds = 0;
+let coastDurationSeconds = 0;
+let previousAnimationTimestampMilliseconds = performance.now();
+let simulationTimeAccumulatorSeconds = 0;
+let animationElapsedSeconds = 0;
+let raceNoticeText = "";
+let raceNoticeExpirationSeconds = 0;
+let raceNoticeColor = "";
+let heldKeyboardKeys = new Set<string>();
+let activePointerControls = new Map<number, string>();
+let customSteering: CustomSteering | null = null;
+let boostTapDurationSeconds = 0;
+let pendingCourseIndex = selectedCourseIndex;
+let pendingGameMode: GameModeIndex = selectedGameMode;
+const simulationStepSeconds = 1 / 120;
+const COUNTDOWN_DURATION_SECONDS = 3;
+const MAXIMUM_STEERING_INPUT = 1;
+const METERS_PER_SECOND_TO_KILOMETERS_PER_HOUR = 3.6;
+const MAXIMUM_SHIELD_COUNT = 3;
+const STEERING_DRAG_RANGE = 19;
+const STEERING_DRAG_SCALE = 52;
+const STEERING_DRAG_REFERENCE_WIDTH = 950;
+let resumeScreenState: ScreenState = "menu";
+
+function isGameModeIndex(value: number | undefined): value is GameModeIndex {
+    return value === 0 || value === 1 || value === 2;
 }
-function soundButton() {
-    controlName(
-        ui.audio,
-        sound.enabled ? "sound" : "mute",
-        sound.enabled ? "Mute" : "Enable sound",
+
+function isTimeTrialMode(): boolean {
+    return selectedGameMode === 1;
+}
+
+function isEndlessRunMode(): boolean {
+    return selectedGameMode === 2;
+}
+
+function getCurrentGameModeName(): string {
+    if (isEndlessRunMode()) {
+        return "Rift run";
+    }
+
+    if (isTimeTrialMode()) {
+        return "Time trial";
+    }
+
+    return "Fleet race";
+}
+
+function hasUnlockedShipPaint(paintIndex: number): boolean {
+    const paintDefinition = shipPaints[paintIndex];
+    const hasCompletedCourse = savedGameData.finished === true;
+    const hasUnlockedExpertPaint = savedGameData.expert === true;
+    const hasWonASeason = savedGameData.won === true;
+    const paintUnlockStates = [
+        false,
+        false,
+        false,
+        hasCompletedCourse,
+        hasUnlockedExpertPaint,
+        hasWonASeason,
+    ];
+
+    return paintDefinition.isFree || paintUnlockStates[paintIndex] === true;
+}
+
+function getCurrentRace(): Race {
+    if (!currentRace) {
+        throw new Error("The current race has not been initialized.");
+    }
+
+    return currentRace;
+}
+
+function setAccessibleControlName(
+    controlElement: HTMLElement,
+    iconName: string,
+    labelText: string,
+): void {
+    controlElement.innerHTML = createIconMarkup(iconName);
+    controlElement.title = labelText;
+    controlElement.setAttribute("aria-label", labelText);
+}
+function updateAudioToggleControl(): void {
+    setAccessibleControlName(
+        uiElements.audio,
+        audioManager.enabled ? "sound" : "mute",
+        audioManager.enabled ? "Mute" : "Enable sound",
     );
 }
-function mute() {
-    sound.toggle();
-    memory.audio = sound.enabled;
-    save();
-    soundButton();
-    sound.fx("tap");
-    let muteButton = $("muteInRace");
-    if (muteButton)
-        muteButton.innerHTML =
-            symbol(sound.enabled ? "sound" : "mute") +
-            (sound.enabled ? "Mute sound" : "Enable sound");
-}
-function fullscreen() {
-    try {
-        let act = document.fullscreenElement
-            ? document.exitFullscreen?.()
-            : document.documentElement.requestFullscreen?.();
-        act?.catch(() => {
-            ui.expand.hidden = true;
-        });
-    } catch (e) {
-        ui.expand.hidden = true;
+
+function toggleAudio(): void {
+    audioManager.toggleAudioEnabled();
+    savedGameData.audio = audioManager.enabled;
+    saveGameData();
+    updateAudioToggleControl();
+    audioManager.playSoundEffect("tap");
+
+    const inRaceMuteButton = findElementById("muteInRace");
+
+    if (inRaceMuteButton) {
+        inRaceMuteButton.innerHTML =
+            createIconMarkup(audioManager.enabled ? "sound" : "mute") +
+            (audioManager.enabled ? "Mute sound" : "Enable sound");
     }
 }
-function resetKeys() {
-    held.clear();
-    pointers.clear();
-    customSteer = null;
-    boostTap = 0;
-    $all(".pressed").forEach((b) => b.classList.remove("pressed"));
+
+function hideFullscreenControl(): void {
+    uiElements.expand.hidden = true;
 }
-function tap() {
-    sound.wake();
-    sound.fx("tap");
+
+function toggleFullscreen(): void {
+    try {
+        const fullscreenAction = document.fullscreenElement
+            ? document.exitFullscreen?.()
+            : document.documentElement.requestFullscreen?.();
+        fullscreenAction?.catch(hideFullscreenControl);
+    } catch {
+        hideFullscreenControl();
+    }
 }
-function displayCourse() {
-    ui.place.textContent = tracks[courseId].name;
-    ui.modeLabel.textContent = "Course 0" + (courseId + 1) + " / 03";
-    ui.track
-        .querySelector<HTMLElement>(".thumb")!
-        .style.setProperty("--offset", courseId * 50 + "%");
-    ui.modeButton.innerHTML =
-        symbol(trial() ? "time" : "flag") +
+
+function resetInputState(): void {
+    heldKeyboardKeys.clear();
+    activePointerControls.clear();
+    customSteering = null;
+    boostTapDurationSeconds = 0;
+
+    for (const pressedElement of getElementsMatching(".pressed")) {
+        pressedElement.classList.remove("pressed");
+    }
+}
+
+function playTapSound(): void {
+    audioManager.resumeAudioContext();
+    audioManager.playSoundEffect("tap");
+}
+
+function updateCourseSelectionDisplay(): void {
+    const selectedCourse = courseDefinitions[selectedCourseIndex];
+    uiElements.place.textContent = selectedCourse.courseName;
+    uiElements.modeLabel.textContent = "Course 0" + (selectedCourseIndex + 1) + " / 03";
+    getRequiredChildElement(uiElements.track, ".thumb").style.setProperty(
+        "--offset",
+        selectedCourseIndex * 50 + "%",
+    );
+    uiElements.modeButton.innerHTML =
+        createIconMarkup(isTimeTrialMode() ? "time" : "flag") +
         "<span>" +
-        (endless() ? "Rift run" : trial() ? "Time trial" : "Race mode") +
+        (isEndlessRunMode() ? "Rift run" : isTimeTrialMode() ? "Time trial" : "Race mode") +
         "</span>";
-    ui.race.innerHTML =
-        symbol(trial() ? "time" : "flag") +
+    uiElements.race.innerHTML =
+        createIconMarkup(isTimeTrialMode() ? "time" : "flag") +
         "<span>" +
-        (endless() ? "Start run" : trial() ? "Start trial" : "Start race") +
+        (isEndlessRunMode() ? "Start run" : isTimeTrialMode() ? "Start trial" : "Start race") +
         "</span><i></i>";
-    memory.track = courseId;
-    memory.mode = mode;
+    savedGameData.track = selectedCourseIndex;
+    savedGameData.mode = selectedGameMode;
 }
-function changeTrack(d: number): void {
-    courseId = (courseId + d + 3) % 3;
-    displayCourse();
-    save();
-    tap();
+
+function changeSelectedCourse(courseIndexOffset: number): void {
+    selectedCourseIndex =
+        (selectedCourseIndex + courseIndexOffset + courseDefinitions.length) %
+        courseDefinitions.length;
+    updateCourseSelectionDisplay();
+    saveGameData();
+    playTapSound();
 }
-function primary(id: string, title: string, icon = "flag"): string {
-    return '<button id="' + id + '" class="primary">' + symbol(icon) + title + "</button>";
+
+function createPrimaryButtonMarkup(
+    buttonId: string,
+    buttonLabel: string,
+    iconName = "flag",
+): string {
+    return (
+        '<button id="' +
+        buttonId +
+        '" class="primary">' +
+        createIconMarkup(iconName) +
+        buttonLabel +
+        "</button>"
+    );
 }
-function secondary(id: string, title: string, icon: string): string {
-    return '<button class="secondary" id="' + id + '">' + symbol(icon) + title + "</button>";
+
+function createSecondaryButtonMarkup(
+    buttonId: string,
+    buttonLabel: string,
+    iconName: string,
+): string {
+    return (
+        '<button class="secondary" id="' +
+        buttonId +
+        '">' +
+        createIconMarkup(iconName) +
+        buttonLabel +
+        "</button>"
+    );
 }
-function modal(name: string, title: string, contents: string, width = "", close = true): void {
-    dialog = name;
-    ui.overlay.hidden = false;
-    ui.panel.className = width;
-    ui.panel.innerHTML =
-        (close
+
+function showDialog(
+    dialogName: DialogName,
+    dialogTitle: string,
+    dialogContents: string,
+    panelWidth = "",
+    shouldShowCloseButton = true,
+): void {
+    activeDialogName = dialogName;
+    uiElements.overlay.hidden = false;
+    uiElements.panel.className = panelWidth;
+    uiElements.panel.innerHTML =
+        (shouldShowCloseButton
             ? '<button id="exitPanel" class="circle" aria-label="Close">' +
-              symbol("close") +
+              createIconMarkup("close") +
               "</button>"
             : "") +
         '<h2 id="panelTitle">' +
-        title +
+        dialogTitle +
         "</h2>" +
-        contents;
-    ui.panel.scrollTop = 0;
-    if (close)
-        $("exitPanel").onclick = () => {
-            if (name === "paused") resume();
-            else dismiss();
-            tap();
-        };
-    ui.homeScreen.inert = true;
-    ui.hud.inert = true;
-    ui.utilities.inert = true;
-    ui.panel.focus({ preventScroll: true });
+        dialogContents;
+    uiElements.panel.scrollTop = 0;
+
+    if (shouldShowCloseButton) {
+        getRequiredElement("exitPanel").onclick = handleDialogCloseButtonClick;
+    }
+
+    uiElements.homeScreen.inert = true;
+    uiElements.hud.inert = true;
+    uiElements.utilities.inert = true;
+    uiElements.panel.focus({ preventScroll: true });
 }
-function dismiss() {
-    if (dragShip) dragShip = false;
-    ui.panel.innerHTML = "";
-    ui.overlay.hidden = true;
-    dialog = "";
-    ui.homeScreen.inert = false;
-    ui.hud.inert = false;
-    ui.utilities.inert = false;
+
+function handleDialogCloseButtonClick(): void {
+    if (activeDialogName === "paused") {
+        resumeRace();
+    } else {
+        dismissDialog();
+    }
+
+    playTapSound();
 }
-function menu() {
-    resetKeys();
-    dismiss();
-    state = "menu";
-    ui.poster.hidden = false;
-    ui.scene.hidden = true;
-    ui.hud.hidden = true;
-    ui.homeScreen.hidden = false;
-    ui.utilities.hidden = false;
-    displayCourse();
-    sound.engineSound(null);
-    sizeFx();
-    lastNow = performance.now();
-    ui.race.blur();
+
+function dismissDialog(): void {
+    if (isShipBeingDragged) {
+        isShipBeingDragged = false;
+    }
+
+    uiElements.panel.innerHTML = "";
+    uiElements.overlay.hidden = true;
+    activeDialogName = "";
+    uiElements.homeScreen.inert = false;
+    uiElements.hud.inert = false;
+    uiElements.utilities.inert = false;
 }
-function howTo() {
-    const row = (icon: string, title: string, info: string) =>
+
+function showMainMenu(): void {
+    resetInputState();
+    dismissDialog();
+    screenState = "menu";
+    uiElements.poster.hidden = false;
+    uiElements.scene.hidden = true;
+    uiElements.hud.hidden = true;
+    uiElements.homeScreen.hidden = false;
+    uiElements.utilities.hidden = false;
+    updateCourseSelectionDisplay();
+    audioManager.updateEngineSound(null);
+    resizeEffectsCanvas();
+    previousAnimationTimestampMilliseconds = performance.now();
+    uiElements.race.blur();
+}
+function createInstructionRowMarkup(
+    iconName: string,
+    heading: string,
+    description: string,
+): string {
+    return (
         '<div class="row">' +
-        symbol(icon) +
+        createIconMarkup(iconName) +
         "<div><h3>" +
-        title +
+        heading +
         "</h3><p>" +
-        info +
-        "</p></div></div>";
-    modal(
+        description +
+        "</p></div></div>"
+    );
+}
+
+function showInstructions(): void {
+    showDialog(
         "how",
         "How to play",
-        row(
+        createInstructionRowMarkup(
             "gamepad",
             "Steer to the finish",
-            touch()
+            isTouchInputAvailable()
                 ? "Hold the left and right buttons, or drag sideways. The engines accelerate for you."
                 : "Use <kbd>A</kbd> <kbd>D</kbd>, the arrow keys, or drag sideways. You accelerate automatically.",
         ) +
-            row(
+            createInstructionRowMarkup(
                 "route",
                 "Line up with blue gates",
                 "Fly through the middle for extra charge. Keep a streak to raise your speed. Red barriers and the course edges slow you down.",
             ) +
-            row(
+            createInstructionRowMarkup(
                 "bolt",
                 "Catch a slipstream",
                 "Follow close behind a rival to charge faster. At full charge, " +
-                    (touch()
+                    (isTouchInputAvailable()
                         ? "tap the lightning button"
                         : "press <kbd>Space</kbd> or <kbd>Shift</kbd>") +
                     " to boost. Hold to use each boost automatically.",
             ) +
-            row(
+            createInstructionRowMarkup(
                 "jet",
                 "Ride the gold ramps",
                 "Aim for the yellow chevrons. Your craft launches automatically through the high rings.",
             ) +
-            row(
+            createInstructionRowMarkup(
                 "time",
                 "Beat your ghost",
                 "Set a time in Time trial. Your fastest run returns as a translucent rival. " +
-                    (touch() ? "Tap pause to take a break." : "Press <kbd>Esc</kbd> to pause."),
+                    (isTouchInputAvailable()
+                        ? "Tap pause to take a break."
+                        : "Press <kbd>Esc</kbd> to pause."),
             ) +
-            primary("understood", "Got it", "check"),
+            createPrimaryButtonMarkup("understood", "Got it", "check"),
     );
-    $("understood").onclick = () => {
-        dismiss();
-        tap();
-    };
+    getRequiredElement("understood").onclick = dismissInstructions;
 }
-function chooseCourse() {
-    let selection = courseId,
-        setting = mode;
-    modal(
+
+function dismissInstructions(): void {
+    dismissDialog();
+    playTapSound();
+}
+function buildCourseCardMarkup(courseIndex: number): string {
+    const courseDefinition = courseDefinitions[courseIndex];
+    const courseDistanceKilometers = (courseDefinition.courseLength / 1000).toFixed(1);
+
+    return (
+        '<button class="routeCard" data-track="' +
+        courseIndex +
+        '"><div class="picture" style="--offset:' +
+        50 * courseIndex +
+        '%"></div><b>' +
+        courseDefinition.courseName +
+        "</b><small>" +
+        courseDistanceKilometers +
+        " km · " +
+        courseDefinition.difficulty +
+        "</small></button>"
+    );
+}
+
+function buildCourseSelectionCardsMarkup(): string {
+    let courseCardsMarkup = "";
+
+    for (let courseIndex = 0; courseIndex < courseDefinitions.length; courseIndex++) {
+        courseCardsMarkup += buildCourseCardMarkup(courseIndex);
+    }
+
+    return courseCardsMarkup;
+}
+
+function showCourseSelectionDialog(): void {
+    pendingCourseIndex = selectedCourseIndex;
+    pendingGameMode = selectedGameMode;
+
+    showDialog(
         "tracks",
         "Choose your race",
         '<div class="routeList">' +
-            tracks
-                .map(
-                    (c, i) =>
-                        '<button class="routeCard" data-track="' +
-                        i +
-                        '"><div class="picture" style="--offset:' +
-                        50 * i +
-                        '%"></div><b>' +
-                        c.name +
-                        "</b><small>" +
-                        (c.length / 1000).toFixed(1) +
-                        " km · " +
-                        c.level +
-                        "</small></button>",
-                )
-                .join("") +
+            buildCourseSelectionCardsMarkup() +
             "</div>" +
             '<div class="options modes"><button data-mode="0">' +
-            symbol("flag") +
+            createIconMarkup("flag") +
             'Fleet race</button><button data-mode="1">' +
-            symbol("time") +
+            createIconMarkup("time") +
             'Time trial</button><button data-mode="2">' +
-            symbol("bolt") +
+            createIconMarkup("bolt") +
             'Rift run</button></div><p class="explain" id="modeHelp"></p>' +
-            primary("selectCourse", "Confirm", "check"),
+            createPrimaryButtonMarkup("selectCourse", "Confirm", "check"),
         "wide",
     );
-    function update() {
-        $all("[data-track],[data-mode]").forEach((el) => {
-            let on =
-                el.dataset.track != null
-                    ? +el.dataset.track === selection
-                    : +el.dataset.mode === setting;
-            el.classList.toggle("active", on);
-            el.setAttribute("aria-pressed", String(on));
-        });
-        $("modeHelp").textContent =
-            setting === 2
-                ? "Survive endless randomized gates. Each miss costs a shield. Portals restore one shield. Boost for double points."
-                : setting === 0
-                  ? "Outrun five pilots. Use their wakes to charge your boost and take the lead."
-                  : ghostRuns[selection]
-                    ? "Chase your personal best of " +
-                      timeString(times[selection]?.trial ?? 0) +
-                      " on " +
-                      tracks[selection].name +
-                      "."
-                    : "Race alone against the clock. Finish a run to record your ghost on " +
-                      tracks[selection].name +
-                      ".";
+    for (const courseOption of getElementsMatching("[data-track]")) {
+        courseOption.onclick = handleCourseSelectionOptionClick;
     }
-    $all("[data-track]").forEach(
-        (b) =>
-            (b.onclick = () => {
-                selection = Number(b.dataset.track);
-                tap();
-                update();
-            }),
-    );
-    $all("[data-mode]").forEach(
-        (b) =>
-            (b.onclick = () => {
-                setting = Number(b.dataset.mode);
-                tap();
-                update();
-            }),
-    );
-    $("selectCourse").onclick = () => {
-        courseId = selection;
-        mode = setting;
-        dismiss();
-        displayCourse();
-        save();
-        tap();
-    };
-    update();
+
+    for (const modeOption of getElementsMatching("[data-mode]")) {
+        modeOption.onclick = handleCourseSelectionOptionClick;
+    }
+
+    getRequiredElement("selectCourse").onclick = confirmCourseSelection;
+    updateCourseSelectionDialog();
 }
-function records() {
-    modal(
+
+function handleCourseSelectionOptionClick(event: MouseEvent): void {
+    const selectedOption = event.currentTarget;
+
+    if (!(selectedOption instanceof HTMLElement)) {
+        return;
+    }
+
+    if (selectedOption.dataset.track !== undefined) {
+        pendingCourseIndex = Number(selectedOption.dataset.track);
+    } else if (selectedOption.dataset.mode !== undefined) {
+        const requestedGameMode = Number(selectedOption.dataset.mode);
+
+        if (!isGameModeIndex(requestedGameMode)) {
+            return;
+        }
+
+        pendingGameMode = requestedGameMode;
+    } else {
+        return;
+    }
+
+    playTapSound();
+    updateCourseSelectionDialog();
+}
+
+function updateCourseSelectionDialog(): void {
+    for (const optionElement of getElementsMatching("[data-track],[data-mode]")) {
+        const courseOptionIndex = optionElement.dataset.track;
+        const modeOptionIndex = optionElement.dataset.mode;
+        let isSelected = false;
+
+        if (courseOptionIndex !== undefined) {
+            isSelected = Number(courseOptionIndex) === pendingCourseIndex;
+        } else if (modeOptionIndex !== undefined) {
+            isSelected = Number(modeOptionIndex) === pendingGameMode;
+        }
+
+        optionElement.classList.toggle("active", isSelected);
+        optionElement.setAttribute("aria-pressed", String(isSelected));
+    }
+
+    updateCourseModeExplanation();
+}
+
+function updateCourseModeExplanation(): void {
+    const modeHelp = getRequiredElement("modeHelp");
+
+    if (pendingGameMode === 2) {
+        modeHelp.textContent =
+            "Survive endless randomized gates. Each miss costs a shield. Portals restore one shield. Boost for double points.";
+        return;
+    }
+
+    if (pendingGameMode === 0) {
+        modeHelp.textContent =
+            "Outrun five pilots. Use their wakes to charge your boost and take the lead.";
+        return;
+    }
+
+    const selectedCourse = courseDefinitions[pendingCourseIndex];
+
+    if (ghostSamplesByCourse[pendingCourseIndex]) {
+        modeHelp.textContent =
+            "Chase your personal best of " +
+            formatRaceTime(courseTimes[pendingCourseIndex]?.trial ?? 0) +
+            " on " +
+            selectedCourse.courseName +
+            ".";
+        return;
+    }
+
+    modeHelp.textContent =
+        "Race alone against the clock. Finish a run to record your ghost on " +
+        selectedCourse.courseName +
+        ".";
+}
+
+function confirmCourseSelection(): void {
+    selectedCourseIndex = pendingCourseIndex;
+    selectedGameMode = pendingGameMode;
+    dismissDialog();
+    updateCourseSelectionDisplay();
+    saveGameData();
+    playTapSound();
+}
+function buildCourseRecordMarkup(courseIndex: number): string {
+    const courseDefinition = courseDefinitions[courseIndex];
+    const courseRecord = courseTimes[courseIndex] ?? {};
+    const courseMetadata = courseRecord.place
+        ? "Best finish · " + formatOrdinalRank(courseRecord.place)
+        : courseDefinition.difficulty +
+          " · " +
+          (courseDefinition.courseLength / 1000).toFixed(1) +
+          " km";
+    const fleetRaceTime = courseRecord.race ? formatRaceTime(courseRecord.race) : "—";
+    const timeTrialTime = courseRecord.trial ? formatRaceTime(courseRecord.trial) : "—";
+
+    return (
+        '<div class="record"><div><small>' +
+        courseMetadata +
+        "</small><b>" +
+        courseDefinition.courseName +
+        "</b></div><div><small>Fleet race</small><b>" +
+        fleetRaceTime +
+        "</b></div><div><small>Time trial</small><b>" +
+        timeTrialTime +
+        "</b></div></div>"
+    );
+}
+
+function buildCourseRecordsMarkup(): string {
+    let courseRecordsMarkup = "";
+
+    for (let courseIndex = 0; courseIndex < courseDefinitions.length; courseIndex++) {
+        courseRecordsMarkup += buildCourseRecordMarkup(courseIndex);
+    }
+
+    return courseRecordsMarkup;
+}
+
+function showPersonalRecords(): void {
+    showDialog(
         "records",
         "Personal records",
-        tracks
-            .map((c, i) => {
-                let q = times[i] || {};
-                return (
-                    '<div class="record"><div><small>' +
-                    (q.place
-                        ? "Best finish · " + rankString(q.place)
-                        : c.level + " · " + (c.length / 1000).toFixed(1) + " km") +
-                    "</small><b>" +
-                    c.name +
-                    "</b></div><div><small>Fleet race</small><b>" +
-                    (q.race ? timeString(q.race) : "—") +
-                    "</b></div><div><small>Time trial</small><b>" +
-                    (q.trial ? timeString(q.trial) : "—") +
-                    "</b></div></div>"
-                );
-            })
-            .join("") +
+        buildCourseRecordsMarkup() +
             '<div class="record"><div><small>Races won</small><b>' +
-            (memory.wins || 0) +
+            (savedGameData.wins || 0) +
             "</b></div><div><small>Best streak</small><b>" +
-            (memory.streak || 0) +
+            (savedGameData.streak || 0) +
             "</b></div><div><small>Top speed</small><b>" +
-            (memory.speed || 0) +
+            (savedGameData.speed || 0) +
             ' km/h</b></div></div><p class="gold">Rift run best · ' +
-            (memory.high || 0).toLocaleString() +
+            (savedGameData.high || 0).toLocaleString() +
             " points</p><p>" +
-            (storage
+            (isStorageAvailable
                 ? "Records and ghosts are saved in this browser."
                 : "Private storage is unavailable. Records last until you close this page.") +
             "</p>",
         "wide",
     );
 }
-function hangar() {
-    draftPaint = paint;
-    angle = 0.62;
-    modal(
+function buildShipPaintButtonMarkup(paintIndex: number): string {
+    const paintDefinition = shipPaints[paintIndex];
+    const paintColorHex = paintDefinition.paintColor.toString(16).padStart(6, "0");
+    let paintStatusIcon = "";
+
+    if (!hasUnlockedShipPaint(paintIndex)) {
+        paintStatusIcon = createIconMarkup("lock");
+    } else if (selectedPaintIndex === paintIndex) {
+        paintStatusIcon = createIconMarkup("check");
+    }
+
+    return (
+        '<button aria-label="' +
+        paintDefinition.paintName +
+        '" data-paint="' +
+        paintIndex +
+        '" class="paint"><span style="--color:#' +
+        paintColorHex +
+        '">' +
+        paintStatusIcon +
+        "</span></button>"
+    );
+}
+
+function buildShipPaintButtonsMarkup(): string {
+    let paintButtonsMarkup = "";
+
+    for (let paintIndex = 0; paintIndex < shipPaints.length; paintIndex++) {
+        paintButtonsMarkup += buildShipPaintButtonMarkup(paintIndex);
+    }
+
+    return paintButtonsMarkup;
+}
+
+function showHangar(): void {
+    pendingPaintIndex = selectedPaintIndex;
+    shipDisplayAngleRadians = 0.62;
+
+    showDialog(
         "hangar",
         "Hangar",
         '<div id="studioWell"></div><h3 id="paintTitle"></h3><p id="paintDesc"></p><div class="paints">' +
-            paints
-                .map(
-                    (p, i) =>
-                        '<button aria-label="' +
-                        p.name +
-                        '" data-paint="' +
-                        i +
-                        '" class="paint"><span style="--color:#' +
-                        p.color.toString(16).padStart(6, "0") +
-                        '">' +
-                        (!achieved(i) ? symbol("lock") : paint === i ? symbol("check") : "") +
-                        "</span></button>",
-                )
-                .join("") +
+            buildShipPaintButtonsMarkup() +
             "</div>" +
-            primary("equip", "Equip", "check"),
+            createPrimaryButtonMarkup("equip", "Equip", "check"),
     );
-    if (!studioCV) {
-        studioCV = document.createElement("canvas");
-        studioCV.id = "shipView";
-        try {
-            studio = new Renderer(studioCV, true);
-        } catch (e) {
-            studioCV = document.createElement("canvas");
-            studioCV.id = "shipView";
-            studio = new Lite(studioCV);
-        }
-        studioCV.onpointerdown = (e) => {
-            studioCV.setPointerCapture(e.pointerId);
-            dragX = e.clientX;
-            dragShip = true;
-        };
-        studioCV.onpointermove = (e) => {
-            if (dragShip) {
-                angle += (e.clientX - dragX) * 0.014;
-                dragX = e.clientX;
-            }
-        };
-        studioCV.onpointerup = studioCV.onpointercancel = () => {
-            dragShip = false;
-        };
+
+    const canvas = getOrCreateHangarCanvas();
+    getRequiredElement("studioWell").appendChild(canvas);
+    updateHangarDialog();
+
+    for (const paintOption of getElementsMatching("[data-paint]")) {
+        paintOption.onclick = handleShipPaintSelectionClick;
     }
-    $("studioWell").appendChild(studioCV);
-    function update() {
-        let p = paints[draftPaint];
-        $("paintTitle").textContent = p.name + (!achieved(draftPaint) ? " · Locked" : "");
-        $("paintDesc").textContent = achieved(draftPaint)
-            ? "Drag the craft to rotate it. All colors share the same handling."
-            : p.unlock;
-        $all("[data-paint]").forEach((el, i) => {
-            el.classList.toggle("active", i === draftPaint);
-            el.setAttribute("aria-pressed", String(draftPaint === i));
-        });
-        $("equip").innerHTML = achieved(draftPaint)
-            ? symbol("check") + (draftPaint === paint ? "Done" : "Equip")
-            : symbol("lock") + "Locked";
-        $("equip").disabled = !achieved(draftPaint);
-        $("equip").style.opacity = achieved(draftPaint) ? "1" : "0.5";
+
+    getRequiredElement("equip").onclick = equipPendingShipPaint;
+}
+
+function getOrCreateHangarCanvas(): HTMLCanvasElement {
+    if (hangarCanvas) {
+        return hangarCanvas;
     }
-    $all("[data-paint]").forEach(
-        (b) =>
-            (b.onclick = () => {
-                draftPaint = +b.dataset.paint;
-                tap();
-                update();
-            }),
-    );
-    $("equip").onclick = () => {
-        paint = draftPaint;
-        memory.paint = paint;
-        save();
-        tap();
-        dismiss();
-    };
-    update();
+
+    hangarCanvas = document.createElement("canvas");
+    hangarCanvas.id = "shipView";
+
+    try {
+        hangarRenderer = new WebGLRenderer(hangarCanvas, true);
+    } catch (error: unknown) {
+        console.warn("Using canvas graphics.", error instanceof Error ? error.message : error);
+        hangarCanvas = document.createElement("canvas");
+        hangarCanvas.id = "shipView";
+        hangarRenderer = new SoftwareRenderer(hangarCanvas);
+    }
+
+    hangarCanvas.addEventListener("pointerdown", handleHangarPointerDown);
+    hangarCanvas.addEventListener("pointermove", handleHangarPointerMove);
+    hangarCanvas.addEventListener("pointerup", handleHangarPointerEnd);
+    hangarCanvas.addEventListener("pointercancel", handleHangarPointerEnd);
+
+    return hangarCanvas;
 }
-function showNotice(msg: string, seconds: number, color = "#fff"): void {
-    eventText = msg;
-    eventUntil = race.time + seconds;
-    noticeColor = color;
-}
-function onEvent(e: RaceEvent): void {
-    sound.fx(e);
-    if (e === "warp") {
-        showNotice(race.course.name, 1.83, "#ffef6a");
+
+function handleHangarPointerDown(event: PointerEvent): void {
+    const canvas = hangarCanvas;
+
+    if (!canvas) {
         return;
     }
-    if (endless() && ["perfect", "air", "gate"].includes(e)) {
-        showNotice(
-            (e === "air" ? "Sky " : e === "perfect" ? "Perfect " : "Gate ") + "+" + race.bonus,
-            0.77,
-            "#87ffff",
-        );
+
+    canvas.setPointerCapture(event.pointerId);
+    shipDragStartClientX = event.clientX;
+    isShipBeingDragged = true;
+}
+
+function handleHangarPointerMove(event: PointerEvent): void {
+    if (!isShipBeingDragged) {
         return;
     }
-    switch (e) {
+
+    shipDisplayAngleRadians += (event.clientX - shipDragStartClientX) * 0.014;
+    shipDragStartClientX = event.clientX;
+}
+
+function handleHangarPointerEnd(): void {
+    isShipBeingDragged = false;
+}
+
+function handleShipPaintSelectionClick(event: MouseEvent): void {
+    const selectedPaintButton = event.currentTarget;
+
+    if (!(selectedPaintButton instanceof HTMLElement)) {
+        return;
+    }
+
+    const paintIndex = Number(selectedPaintButton.dataset.paint);
+
+    if (!Number.isInteger(paintIndex) || paintIndex < 0 || paintIndex >= shipPaints.length) {
+        return;
+    }
+
+    pendingPaintIndex = paintIndex;
+    playTapSound();
+    updateHangarDialog();
+}
+
+function updateHangarDialog(): void {
+    const pendingPaintDefinition = shipPaints[pendingPaintIndex];
+    const hasUnlockedPendingPaint = hasUnlockedShipPaint(pendingPaintIndex);
+    getRequiredElement("paintTitle").textContent =
+        pendingPaintDefinition.paintName + (hasUnlockedPendingPaint ? "" : " · Locked");
+    getRequiredElement("paintDesc").textContent = hasUnlockedPendingPaint
+        ? "Drag the craft to rotate it. All colors share the same handling."
+        : (pendingPaintDefinition.unlockRequirement ?? "");
+
+    for (const paintOption of getElementsMatching("[data-paint]")) {
+        const paintOptionIndex = Number(paintOption.dataset.paint);
+        const isSelected = pendingPaintIndex === paintOptionIndex;
+        paintOption.classList.toggle("active", isSelected);
+        paintOption.setAttribute("aria-pressed", String(isSelected));
+    }
+
+    const equipButton = getRequiredElement("equip");
+    equipButton.innerHTML = hasUnlockedPendingPaint
+        ? createIconMarkup("check") + (pendingPaintIndex === selectedPaintIndex ? "Done" : "Equip")
+        : createIconMarkup("lock") + "Locked";
+    equipButton.disabled = !hasUnlockedPendingPaint;
+    equipButton.style.opacity = hasUnlockedPendingPaint ? "1" : "0.5";
+}
+
+function equipPendingShipPaint(): void {
+    selectedPaintIndex = pendingPaintIndex;
+    savedGameData.paint = selectedPaintIndex;
+    saveGameData();
+    playTapSound();
+    dismissDialog();
+}
+
+function showNotice(message: string, durationSeconds: number, color = "#fff"): void {
+    raceNoticeText = message;
+    raceNoticeExpirationSeconds = getCurrentRace().elapsedTime + durationSeconds;
+    raceNoticeColor = color;
+}
+
+function handleRaceEvent(raceEvent: RaceEvent): void {
+    const activeRace = getCurrentRace();
+    audioManager.playSoundEffect(raceEvent);
+
+    if (raceEvent === "warp") {
+        showNotice(activeRace.course.courseName, 1.83, "#ffef6a");
+        return;
+    }
+
+    if (isEndlessRunMode() && ["perfect", "air", "gate"].includes(raceEvent)) {
+        const eventLabel =
+            raceEvent === "air" ? "Sky " : raceEvent === "perfect" ? "Perfect " : "Gate ";
+        showNotice(eventLabel + "+" + activeRace.bonusPoints, 0.77, "#87ffff");
+        return;
+    }
+
+    switch (raceEvent) {
         case "perfect":
             showNotice("Perfect gate", 0.81, "#85ffff");
             break;
@@ -514,514 +886,976 @@ function onEvent(e: RaceEvent): void {
             break;
     }
 }
-function begin() {
-    if (state !== "menu" && state !== "paused" && state !== "results") return;
-    sound.wake();
-    resetKeys();
-    dismiss();
-    state = "transition";
-    (document.activeElement as HTMLElement | null)?.blur();
-    ui.wipe.classList.remove("run");
-    void ui.wipe.offsetHeight;
-    ui.wipe.classList.add("run");
-    if (!renderer) {
+function beginRace(): void {
+    if (screenState !== "menu" && screenState !== "paused" && screenState !== "results") {
+        return;
+    }
+
+    audioManager.resumeAudioContext();
+    resetInputState();
+    dismissDialog();
+    screenState = "transition";
+    if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+    }
+    uiElements.wipe.classList.remove("run");
+    void uiElements.wipe.offsetHeight;
+    uiElements.wipe.classList.add("run");
+
+    if (!activeRenderer) {
         try {
-            renderer = new Renderer(ui.scene as HTMLCanvasElement);
-        } catch (e) {
-            console.warn("Using canvas graphics.", e instanceof Error ? e.message : e);
-            const cv = document.createElement("canvas");
-            cv.id = "scene";
-            ui.scene.replaceWith(cv);
-            ui.scene = cv;
-            renderer = new Lite(cv);
+            activeRenderer = new WebGLRenderer(getRequiredCanvasElement("scene"));
+        } catch (error: unknown) {
+            console.warn("Using canvas graphics.", error instanceof Error ? error.message : error);
+            const fallbackCanvas = document.createElement("canvas");
+            fallbackCanvas.id = "scene";
+            uiElements.scene.replaceWith(fallbackCanvas);
+            uiElements.scene = fallbackCanvas;
+            activeRenderer = new SoftwareRenderer(fallbackCanvas);
         }
     }
-    let c = endless()
-        ? new Course(courseId, 0, floor(Math.random() * 4294967296))
-        : new Course(courseId);
-    race = new Race(c, trial(), paints[paint].color, ghostRuns[courseId] ?? null, onEvent);
-    count = 3;
-    previousTick = -1;
-    accumulator = 0;
-    eventText = "";
-    eventUntil = 0;
-    ready = false;
-    played = 0;
-    setTimeout(
-        () => {
-            state = "count";
-            ui.homeScreen.hidden = true;
-            ui.utilities.hidden = true;
-            ui.poster.hidden = true;
-            ui.scene.hidden = false;
-            ui.hud.hidden = false;
-            ui.raceName.textContent = c.name;
-            ui.posName.textContent = endless() ? "Score" : trial() ? "Time trial" : "Position";
-            ui.position.textContent = trial() ? "Solo" : "6";
-            ui.position.style.fontSize = trial() || endless() ? "clamp(22px,3vw,42px)" : "";
-            ui.field.hidden = trial() || endless();
-            ui.gateHUD.querySelector(".kicker").textContent = endless() ? "Shields" : "Gates";
-            ui.line.innerHTML =
-                '<i class="me"></i>' +
-                race.rivals.map(() => "<i></i>").join("") +
-                (race.ghost ? '<i style="background:cyan"></i>' : "");
-            ui.callout.textContent = "";
-            ui.notice.textContent = "";
-            ui.hint.textContent = "";
-            lastNow = performance.now();
-            if (document.hidden) pause();
-        },
-        calm ? 0 : 245,
+
+    const selectedCourse = isEndlessRunMode()
+        ? new Course(selectedCourseIndex, 0, floorToInteger(Math.random() * 4_294_967_296))
+        : new Course(selectedCourseIndex);
+
+    currentRace = new Race(
+        selectedCourse,
+        isTimeTrialMode(),
+        shipPaints[selectedPaintIndex].paintColor,
+        ghostSamplesByCourse[selectedCourseIndex] ?? null,
+        handleRaceEvent,
     );
+    countdownSeconds = COUNTDOWN_DURATION_SECONDS;
+    previousCountdownNumber = -1;
+    simulationTimeAccumulatorSeconds = 0;
+    raceNoticeText = "";
+    raceNoticeExpirationSeconds = 0;
+
+    window.setTimeout(showRaceSceneAfterTransition, prefersReducedMotion ? 0 : 245);
 }
-let resumeState = "menu";
-function pause() {
-    if (state !== "count" && state !== "racing") return;
-    resumeState = state;
-    state = "paused";
-    resetKeys();
-    sound.engineSound(null);
-    modal(
+
+function showRaceSceneAfterTransition(): void {
+    const activeRace = getCurrentRace();
+    screenState = "count";
+    uiElements.homeScreen.hidden = true;
+    uiElements.utilities.hidden = true;
+    uiElements.poster.hidden = true;
+    uiElements.scene.hidden = false;
+    uiElements.hud.hidden = false;
+    uiElements.raceName.textContent = activeRace.course.courseName;
+    uiElements.posName.textContent = isEndlessRunMode()
+        ? "Score"
+        : isTimeTrialMode()
+          ? "Time trial"
+          : "Position";
+    uiElements.position.textContent = isTimeTrialMode() ? "Solo" : "6";
+    uiElements.position.style.fontSize =
+        isTimeTrialMode() || isEndlessRunMode() ? "clamp(22px,3vw,42px)" : "";
+    uiElements.field.hidden = isTimeTrialMode() || isEndlessRunMode();
+    getRequiredChildElement(uiElements.gateHUD, ".kicker").textContent = isEndlessRunMode()
+        ? "Shields"
+        : "Gates";
+
+    let rivalMarkersMarkup = '<i class="me"></i>';
+
+    for (let rivalShipIndex = 0; rivalShipIndex < activeRace.rivalShips.length; rivalShipIndex++) {
+        rivalMarkersMarkup += "<i></i>";
+    }
+
+    if (activeRace.ghostShip) {
+        rivalMarkersMarkup += '<i style="background:cyan"></i>';
+    }
+
+    uiElements.line.innerHTML = rivalMarkersMarkup;
+    uiElements.callout.textContent = "";
+    uiElements.notice.textContent = "";
+    uiElements.hint.textContent = "";
+    previousAnimationTimestampMilliseconds = performance.now();
+
+    if (document.hidden) {
+        pauseRace();
+    }
+}
+function pauseRace(): void {
+    if (screenState !== "count" && screenState !== "racing") {
+        return;
+    }
+
+    resumeScreenState = screenState;
+    screenState = "paused";
+    resetInputState();
+    audioManager.updateEngineSound(null);
+    const activeRace = getCurrentRace();
+
+    showDialog(
         "paused",
         "Paused",
         "<p>" +
-            race.course.name +
+            activeRace.course.courseName +
             " · " +
-            modeName() +
+            getCurrentGameModeName() +
             "</p>" +
-            primary("resume", "Resume", "start") +
-            secondary("retry", "Restart", "repeat") +
-            secondary(
+            createPrimaryButtonMarkup("resume", "Resume", "start") +
+            createSecondaryButtonMarkup("retry", "Restart", "repeat") +
+            createSecondaryButtonMarkup(
                 "muteInRace",
-                sound.enabled ? "Mute sound" : "Enable sound",
-                sound.enabled ? "sound" : "mute",
+                audioManager.enabled ? "Mute sound" : "Enable sound",
+                audioManager.enabled ? "sound" : "mute",
             ) +
-            secondary("quit", "Main menu", "home"),
+            createSecondaryButtonMarkup("quit", "Main menu", "home"),
         "narrow",
     );
-    $("resume").onclick = () => {
-        tap();
-        resume();
-    };
-    $("retry").onclick = begin;
-    $("quit").onclick = () => {
-        tap();
-        menu();
-    };
-    $("muteInRace").onclick = mute;
+
+    getRequiredElement("resume").onclick = resumeFromPauseButton;
+    getRequiredElement("retry").onclick = beginRace;
+    getRequiredElement("quit").onclick = returnToMainMenuFromPause;
+    getRequiredElement("muteInRace").onclick = toggleAudio;
 }
-function resume() {
-    if (state !== "paused") return;
-    resetKeys();
-    dismiss();
-    state = resumeState;
-    lastNow = performance.now();
-    sound.wake();
+
+function resumeFromPauseButton(): void {
+    playTapSound();
+    resumeRace();
 }
-function finish() {
-    state = "coast";
-    stopTime = 0;
-    sound.fx("finish");
-    resetKeys();
-    ui.callout.textContent = endless()
-        ? "OUT"
-        : trial()
-          ? "TIME"
-          : rankString(race.place).toUpperCase();
-    ui.callout.style.fontSize = "clamp(60px,10vw,132px)";
-    ui.hint.textContent = "";
-    ui.notice.textContent = endless() ? "Shields depleted" : "FINISH";
+
+function returnToMainMenuFromPause(): void {
+    playTapSound();
+    showMainMenu();
 }
-function results() {
-    state = "results";
-    sound.engineSound(null);
-    ui.callout.style.fontSize = "";
-    if (endless()) {
-        const best = memory.high || 0;
-        memory.high = max(best, race.score);
-        memory.streak = max(memory.streak || 0, race.recordChain);
-        memory.speed = max(memory.speed || 0, round(race.topSpeed * 3.6));
-        const unlock = !memory.expert && race.hits >= 15;
-        if (unlock) memory.expert = true;
-        save();
-        modal(
-            "results",
-            "Rift run",
-            '<span class="kicker">' +
-                (race.score > best ? "New record" : "Best · " + best.toLocaleString()) +
-                '</span><div class="results"><div><small>Score</small><b>' +
-                race.score.toLocaleString() +
-                "</b></div><div><small>Gates</small><b>" +
-                race.hits +
-                "</b></div><div><small>Portals</small><b>" +
-                race.course.sector +
-                "</b></div></div><p>" +
-                (unlock ? "Glacier paint unlocked. " : "") +
-                "Each portal restores one shield. Boost through a gate to double its points.</p>" +
-                primary("again", "New run", "repeat") +
-                secondary("homeAgain", "Menu", "home"),
-            "",
-            false,
-        );
-        $("again").onclick = begin;
-        $("homeAgain").onclick = () => {
-            tap();
-            menu();
-        };
+
+function resumeRace(): void {
+    if (screenState !== "paused") {
         return;
     }
-    const old = paints.map((_, i) => !!achieved(i)),
-        isWin = !trial() && race.place === 1;
-    let q = (times[courseId] ??= {}),
-        key: "trial" | "race" = trial() ? "trial" : "race",
-        was = q[key];
-    if (!was || race.time < was) {
-        q[key] = race.time;
-        if (trial()) ghostRuns[courseId] = race.samples;
+
+    resetInputState();
+    dismissDialog();
+    screenState = resumeScreenState;
+    previousAnimationTimestampMilliseconds = performance.now();
+    audioManager.resumeAudioContext();
+}
+
+function finishRace(): void {
+    screenState = "coast";
+    coastDurationSeconds = 0;
+    audioManager.playSoundEffect("finish");
+    resetInputState();
+    const activeRace = getCurrentRace();
+    uiElements.callout.textContent = isEndlessRunMode()
+        ? "OUT"
+        : isTimeTrialMode()
+          ? "TIME"
+          : formatOrdinalRank(activeRace.finishingPosition).toUpperCase();
+    uiElements.callout.style.fontSize = "clamp(60px,10vw,132px)";
+    uiElements.hint.textContent = "";
+    uiElements.notice.textContent = isEndlessRunMode() ? "Shields depleted" : "FINISH";
+}
+function showRaceResults(): void {
+    screenState = "results";
+    audioManager.updateEngineSound(null);
+    uiElements.callout.style.fontSize = "";
+    const activeRace = getCurrentRace();
+
+    if (isEndlessRunMode()) {
+        showEndlessRunResults(activeRace);
+        return;
     }
-    if (!trial()) q.place = min(q.place || 6, race.place);
-    memory.finished = true;
-    if (isWin) {
-        memory.won = true;
-        memory.wins = (memory.wins || 0) + 1;
+
+    const wasUnlockedBeforeRace: boolean[] = [];
+
+    for (let paintIndex = 0; paintIndex < shipPaints.length; paintIndex++) {
+        wasUnlockedBeforeRace.push(hasUnlockedShipPaint(paintIndex));
     }
-    if (race.hits >= 15) memory.expert = true;
-    memory.streak = max(memory.streak || 0, race.recordChain);
-    memory.speed = max(memory.speed || 0, round(race.topSpeed * 3.6));
-    save();
-    let earned = paints.filter((p, i) => !old[i] && achieved(i)).map((p) => p.name);
-    let title = trial() ? "Trial complete" : isWin ? "Victory" : rankString(race.place) + " place";
-    let tip = trial()
+
+    const isFirstPlaceFinish = !isTimeTrialMode() && activeRace.finishingPosition === 1;
+    const courseRecord = (courseTimes[selectedCourseIndex] ??= {});
+    const recordType: "trial" | "race" = isTimeTrialMode() ? "trial" : "race";
+    const previousBestTime = courseRecord[recordType];
+
+    if (!previousBestTime || activeRace.elapsedTime < previousBestTime) {
+        courseRecord[recordType] = activeRace.elapsedTime;
+
+        if (isTimeTrialMode()) {
+            ghostSamplesByCourse[selectedCourseIndex] = activeRace.recordedSamples;
+        }
+    }
+
+    if (!isTimeTrialMode()) {
+        courseRecord.place = minimum(courseRecord.place || 6, activeRace.finishingPosition);
+    }
+
+    savedGameData.finished = true;
+
+    if (isFirstPlaceFinish) {
+        savedGameData.won = true;
+        savedGameData.wins = (savedGameData.wins || 0) + 1;
+    }
+
+    if (activeRace.gateHits >= 15) {
+        savedGameData.expert = true;
+    }
+
+    savedGameData.streak = maximum(savedGameData.streak || 0, activeRace.bestStreak);
+    savedGameData.speed = maximum(
+        savedGameData.speed || 0,
+        roundToNearestInteger(activeRace.highestSpeed * 3.6),
+    );
+    saveGameData();
+
+    const newlyUnlockedPaintNames: string[] = [];
+
+    for (let paintIndex = 0; paintIndex < shipPaints.length; paintIndex++) {
+        if (!wasUnlockedBeforeRace[paintIndex] && hasUnlockedShipPaint(paintIndex)) {
+            newlyUnlockedPaintNames.push(shipPaints[paintIndex].paintName);
+        }
+    }
+
+    const resultTitle = isTimeTrialMode()
+        ? "Trial complete"
+        : isFirstPlaceFinish
+          ? "Victory"
+          : formatOrdinalRank(activeRace.finishingPosition) + " place";
+    const resultTip = isTimeTrialMode()
         ? "Race again to chase your fastest ghost."
-        : isWin
+        : isFirstPlaceFinish
           ? "You beat the fleet. Try a time trial for a clean run."
           : "Center each gate and hold boost to use a full charge.";
-    modal(
+
+    showDialog(
         "results",
-        title,
+        resultTitle,
         '<span class="kicker">' +
-            race.course.name +
+            activeRace.course.courseName +
             " · " +
-            (!was ? "First finish" : was > race.time ? "New record" : "Best " + timeString(was)) +
+            formatPreviousRaceTime(previousBestTime, activeRace.elapsedTime) +
             "</span>" +
             '<div class="results"><div><small>Time</small><b>' +
-            timeString(race.time) +
+            formatRaceTime(activeRace.elapsedTime) +
             "</b></div><div><small>Gates</small><b>" +
-            race.hits +
+            activeRace.gateHits +
             " / " +
-            race.course.gates +
+            activeRace.course.gateCount +
             "</b></div><div><small>Top speed</small><b>" +
-            round(race.topSpeed * 3.6) +
+            roundToNearestInteger(activeRace.highestSpeed * 3.6) +
             " km/h</b></div></div>" +
-            (earned.length
-                ? '<p class="gold">New paint unlocked · ' + earned.join(" · ") + "</p>"
-                : "") +
+            createUnlockedPaintMessage(newlyUnlockedPaintNames) +
             "<p>" +
-            tip +
+            resultTip +
             "</p>" +
-            primary("again", trial() ? "Chase ghost" : "Race again", "repeat") +
+            createPrimaryButtonMarkup(
+                "again",
+                isTimeTrialMode() ? "Chase ghost" : "Race again",
+                "repeat",
+            ) +
             '<div class="options"><button id="homeAgain">' +
-            symbol("home") +
+            createIconMarkup("home") +
             'Menu</button><button id="newCourse">' +
-            symbol("route") +
+            createIconMarkup("route") +
             "Next course</button></div>",
         "",
         false,
     );
-    $("again").onclick = begin;
-    $("homeAgain").onclick = () => {
-        tap();
-        menu();
-    };
-    $("newCourse").onclick = () => {
-        changeTrack(1);
-        begin();
-    };
+
+    getRequiredElement("again").onclick = beginRace;
+    getRequiredElement("homeAgain").onclick = returnToMainMenuFromResults;
+    getRequiredElement("newCourse").onclick = beginNextCourse;
 }
-function hud() {
-    let r = race,
-        b = r.ship,
-        course = r.course;
-    if (r.endless) ui.position.textContent = r.score.toLocaleString();
-    else if (!trial()) ui.position.textContent = String(r.place);
-    else
-        ui.position.textContent = r.ghost
-            ? (b.z >= r.ghost.z ? "+" : "−") + round(abs(b.z - r.ghost.z)) + " m"
-            : "Solo";
-    ui.clock.textContent = timeString(r.time);
-    ui.raceName.textContent = course.name;
-    ui.distance.textContent = r.endless
-        ? "Rift " + (course.sector + 1)
-        : max(0, round(course.length - b.z)) + " m";
-    ui.kmh.textContent = String(round(b.v * 3.6));
-    ui.gates.textContent = r.endless
-        ? "♦".repeat(r.shields) + "♢".repeat(3 - r.shields)
-        : r.hits + " / " + course.gates;
-    ui.chain.textContent = r.endless
-        ? r.hits + (r.hits === 1 ? " gate" : " gates")
-        : r.combo > 1
-          ? r.combo + " in a row"
-          : "";
-    ui.fuel.style.width = r.charge + "%";
-    ui.fuel.style.background = r.charge >= 99.99 ? "var(--gold)" : "var(--aqua)";
-    ui.chargeLabel.textContent = r.turbo > 0 ? "Boosting" : r.charge >= 99.99 ? "Ready" : "Boost";
-    ui.boost.classList.toggle("ready", r.charge >= 99.99);
-    let u = [b, ...r.rivals];
-    if (r.ghost) u.push(r.ghost);
-    for (let i = 0; i < u.length; i++)
-        (ui.line.children[i] as HTMLElement).style.left = clamp(u[i].z / course.length) * 100 + "%";
-    let pct = clamp(b.z / course.length) * 100 + "%";
-    ui.line.style.background =
-        "linear-gradient(to right,#ffdb19 " + pct + ",#cde4eb77 " + pct + ")";
-    let text = r.time < eventUntil ? eventText : r.draft > 0.72 ? "Slipstream" : "";
-    ui.notice.textContent = text;
-    ui.notice.style.color = r.time < eventUntil ? noticeColor : "#c1ffff";
-    let mobile = touch();
-    if (r.endless && r.time > 2.35 && r.time < 6.5)
-        ui.hint.textContent = "Each miss costs one shield";
-    else if (state === "count" || r.time < 2.35)
-        ui.hint.textContent = mobile
+
+function showEndlessRunResults(activeRace: Race): void {
+    const previousHighScore = savedGameData.high || 0;
+    savedGameData.high = maximum(previousHighScore, activeRace.score);
+    savedGameData.streak = maximum(savedGameData.streak || 0, activeRace.bestStreak);
+    savedGameData.speed = maximum(
+        savedGameData.speed || 0,
+        roundToNearestInteger(activeRace.highestSpeed * 3.6),
+    );
+
+    const hasUnlockedExpertPaint = !savedGameData.expert && activeRace.gateHits >= 15;
+
+    if (hasUnlockedExpertPaint) {
+        savedGameData.expert = true;
+    }
+
+    saveGameData();
+    showDialog(
+        "results",
+        "Rift run",
+        '<span class="kicker">' +
+            (activeRace.score > previousHighScore
+                ? "New record"
+                : "Best · " + previousHighScore.toLocaleString()) +
+            '</span><div class="results"><div><small>Score</small><b>' +
+            activeRace.score.toLocaleString() +
+            "</b></div><div><small>Gates</small><b>" +
+            activeRace.gateHits +
+            "</b></div><div><small>Portals</small><b>" +
+            activeRace.course.endlessSectorIndex +
+            "</b></div></div><p>" +
+            (hasUnlockedExpertPaint ? "Glacier paint unlocked. " : "") +
+            "Each portal restores one shield. Boost through a gate to double its points.</p>" +
+            createPrimaryButtonMarkup("again", "New run", "repeat") +
+            createSecondaryButtonMarkup("homeAgain", "Menu", "home"),
+        "",
+        false,
+    );
+
+    getRequiredElement("again").onclick = beginRace;
+    getRequiredElement("homeAgain").onclick = returnToMainMenuFromResults;
+}
+
+function formatPreviousRaceTime(
+    previousBestTime: number | undefined,
+    currentRaceTime: number,
+): string {
+    if (!previousBestTime) {
+        return "First finish";
+    }
+
+    if (previousBestTime > currentRaceTime) {
+        return "New record";
+    }
+
+    return "Best " + formatRaceTime(previousBestTime);
+}
+
+function createUnlockedPaintMessage(unlockedPaintNames: string[]): string {
+    if (unlockedPaintNames.length === 0) {
+        return "";
+    }
+
+    return '<p class="gold">New paint unlocked · ' + unlockedPaintNames.join(" · ") + "</p>";
+}
+
+function returnToMainMenuFromResults(): void {
+    playTapSound();
+    showMainMenu();
+}
+
+function beginNextCourse(): void {
+    changeSelectedCourse(1);
+    beginRace();
+}
+function updateRaceHud(): void {
+    const activeRace = getCurrentRace();
+    const playerShip = activeRace.ship;
+    const activeCourse = activeRace.course;
+    const isEndlessRun = isEndlessRunMode();
+
+    if (isEndlessRun) {
+        uiElements.position.textContent = activeRace.score.toLocaleString();
+    } else if (!isTimeTrialMode()) {
+        uiElements.position.textContent = String(activeRace.finishingPosition);
+    } else if (activeRace.ghostShip) {
+        const relativeGhostDistance =
+            playerShip.distanceAlongCourse - activeRace.ghostShip.distanceAlongCourse;
+        const directionSymbol = relativeGhostDistance >= 0 ? "+" : "−";
+        uiElements.position.textContent =
+            directionSymbol + roundToNearestInteger(absoluteValue(relativeGhostDistance)) + " m";
+    } else {
+        uiElements.position.textContent = "Solo";
+    }
+
+    uiElements.clock.textContent = formatRaceTime(activeRace.elapsedTime);
+    uiElements.raceName.textContent = activeCourse.courseName;
+
+    if (isEndlessRun) {
+        uiElements.distance.textContent = "Rift " + (activeCourse.endlessSectorIndex + 1);
+    } else {
+        uiElements.distance.textContent =
+            maximum(
+                0,
+                roundToNearestInteger(activeCourse.courseLength - playerShip.distanceAlongCourse),
+            ) + " m";
+    }
+
+    uiElements.kmh.textContent = String(
+        roundToNearestInteger(playerShip.forwardSpeed * METERS_PER_SECOND_TO_KILOMETERS_PER_HOUR),
+    );
+    uiElements.gates.textContent = isEndlessRun
+        ? "♦".repeat(activeRace.remainingShields) +
+          "♢".repeat(MAXIMUM_SHIELD_COUNT - activeRace.remainingShields)
+        : activeRace.gateHits + " / " + activeCourse.gateCount;
+
+    if (isEndlessRun) {
+        uiElements.chain.textContent =
+            activeRace.gateHits + (activeRace.gateHits === 1 ? " gate" : " gates");
+    } else if (activeRace.currentStreak > 1) {
+        uiElements.chain.textContent = activeRace.currentStreak + " in a row";
+    } else {
+        uiElements.chain.textContent = "";
+    }
+
+    uiElements.fuel.style.width = activeRace.boostCharge + "%";
+    uiElements.fuel.style.background =
+        activeRace.boostCharge >= 99.99 ? "var(--gold)" : "var(--aqua)";
+    uiElements.chargeLabel.textContent =
+        activeRace.boostDuration > 0
+            ? "Boosting"
+            : activeRace.boostCharge >= 99.99
+              ? "Ready"
+              : "Boost";
+    uiElements.boost.classList.toggle("ready", activeRace.boostCharge >= 99.99);
+
+    const progressMarkerElements = uiElements.line.children;
+    const playerProgressMarker = progressMarkerElements.item(0);
+
+    if (playerProgressMarker instanceof HTMLElement) {
+        playerProgressMarker.style.left =
+            clampToRange(playerShip.distanceAlongCourse / activeCourse.courseLength) * 100 + "%";
+    }
+
+    let rivalMarkerIndex = 1;
+
+    for (const rivalShip of activeRace.rivalShips) {
+        const rivalProgressMarker = progressMarkerElements.item(rivalMarkerIndex);
+
+        if (rivalProgressMarker instanceof HTMLElement) {
+            rivalProgressMarker.style.left =
+                clampToRange(rivalShip.distanceAlongCourse / activeCourse.courseLength) * 100 + "%";
+        }
+
+        rivalMarkerIndex++;
+    }
+
+    if (activeRace.ghostShip) {
+        const ghostProgressMarker = progressMarkerElements.item(rivalMarkerIndex);
+
+        if (ghostProgressMarker instanceof HTMLElement) {
+            ghostProgressMarker.style.left =
+                clampToRange(activeRace.ghostShip.distanceAlongCourse / activeCourse.courseLength) *
+                    100 +
+                "%";
+        }
+    }
+
+    const playerProgressPercentage =
+        clampToRange(playerShip.distanceAlongCourse / activeCourse.courseLength) * 100 + "%";
+    uiElements.line.style.background =
+        "linear-gradient(to right,#ffdb19 " +
+        playerProgressPercentage +
+        ",#cde4eb77 " +
+        playerProgressPercentage +
+        ")";
+
+    uiElements.notice.textContent =
+        activeRace.elapsedTime < raceNoticeExpirationSeconds
+            ? raceNoticeText
+            : activeRace.draftStrength > 0.72
+              ? "Slipstream"
+              : "";
+    uiElements.notice.style.color =
+        activeRace.elapsedTime < raceNoticeExpirationSeconds ? raceNoticeColor : "#c1ffff";
+
+    updateRaceHint(activeRace);
+}
+
+function updateRaceHint(activeRace: Race): void {
+    if (isEndlessRunMode() && activeRace.elapsedTime > 2.35 && activeRace.elapsedTime < 6.5) {
+        uiElements.hint.textContent = "Each miss costs one shield";
+        return;
+    }
+
+    if (screenState === "count" || activeRace.elapsedTime < 2.35) {
+        uiElements.hint.textContent = isTouchInputAvailable()
             ? "Hold left or right to steer"
             : "A / D or arrow keys to steer";
-    else if (r.charge > 99.99 && r.turbo <= 0)
-        ui.hint.textContent = mobile ? "Tap the bolt to boost" : "Space to boost";
-    else if (r.course.ramps.some((o) => o.z - b.z < 90 && o.z - b.z > 6) && r.jumps === 0)
-        ui.hint.textContent = "Aim for the gold ramp";
-    else ui.hint.textContent = "";
+        return;
+    }
+
+    if (activeRace.boostCharge > 99.99 && activeRace.boostDuration <= 0) {
+        uiElements.hint.textContent = isTouchInputAvailable()
+            ? "Tap the bolt to boost"
+            : "Space to boost";
+        return;
+    }
+
+    if (activeRace.jumpCount === 0 && hasUpcomingJumpRamp(activeRace)) {
+        uiElements.hint.textContent = "Aim for the gold ramp";
+        return;
+    }
+
+    uiElements.hint.textContent = "";
 }
-function keys(): [number, boolean] {
-    const left =
-        held.has("KeyA") || held.has("ArrowLeft") || [...pointers.values()].includes("left");
-    const right =
-        held.has("KeyD") || held.has("ArrowRight") || [...pointers.values()].includes("right");
-    let steer = Number(right) - Number(left);
-    if (customSteer && !steer) steer = clamp((customSteer.target - race.ship.x) * 0.44, -1, 1);
-    return [
-        steer,
-        boostTap > 0 ||
-            held.has("Space") ||
-            held.has("ShiftLeft") ||
-            held.has("ShiftRight") ||
-            [...pointers.values()].includes("boost"),
-    ];
-}
-function step(dt: number): void {
-    if (state === "count") {
-        count -= dt;
-        let n = Math.ceil(count);
-        if (n !== previousTick) {
-            previousTick = n;
-            ui.callout.textContent = n > 0 ? String(n) : "GO";
-            sound.fx(n > 0 ? "tick" : "start");
-        }
-        if (count <= 0) {
-            state = "racing";
-            count = 0;
-        }
-    } else if (state === "racing") {
-        let [x, s] = keys();
-        boostTap = max(0, boostTap - dt);
-        accumulator += dt;
-        while (accumulator >= clockStep && !race.finished) {
-            race.tick(clockStep, x, s);
-            accumulator -= clockStep;
-        }
-        if (race.time > 0.7) ui.callout.textContent = "";
-    } else if (state === "coast") {
-        stopTime += dt;
-        if (stopTime > 1.27) {
-            results();
-            return;
+
+function hasUpcomingJumpRamp(activeRace: Race): boolean {
+    const playerDistance = activeRace.ship.distanceAlongCourse;
+
+    for (const jumpRamp of activeRace.course.jumpRamps) {
+        const distanceToRamp = jumpRamp.distanceAlongCourse - playerDistance;
+
+        if (distanceToRamp < 90 && distanceToRamp > 6) {
+            return true;
         }
     }
-    if (state === "count" || state === "racing") hud();
-    renderer.render(race, time, count / 3, calm);
-    effects(renderer, race, time, calm);
-    sound.engineSound(state === "coast" ? null : race.ship);
-    if (race.finished && state === "racing") finish();
+
+    return false;
 }
-let avg = 16,
-    slowFrames = 0;
-function frame(now: number): void {
-    let elapsed = max(0, now - lastNow),
-        dt = min(0.09, elapsed * 0.001);
-    lastNow = now;
-    time += dt;
-    if (state === "menu") {
-        if (dialog === "hangar") {
-            if (!dragShip && !calm) angle += dt * 0.16;
-            studio.displayShip(paints[draftPaint].color, angle, time);
+
+function hasActivePointerControl(controlName: string): boolean {
+    for (const activeControl of activePointerControls.values()) {
+        if (activeControl === controlName) {
+            return true;
         }
-        if (!dialog && !calm && time > phase) {
-            sparks(time);
-            phase = time + 1 / 30;
-        }
-    } else if (state === "count" || state === "racing" || state === "coast") {
-        avg = mix(avg, elapsed, 0.036);
-        if (avg > 27 && ++slowFrames > 64 && renderer.scale > 0.55) {
-            renderer.scale = max(0.55, renderer.scale * 0.8);
-            slowFrames = 0;
-            avg = 16;
-        }
-        step(dt);
     }
-    requestAnimationFrame(frame);
+
+    return false;
 }
-function connect() {
-    displayCourse();
-    soundButton();
-    ui.race.onclick = begin;
-    ui.track.onclick = ui.modeButton.onclick = () => {
-        tap();
-        chooseCourse();
-    };
-    ui.prev.onclick = () => changeTrack(-1);
-    ui.nextTrack.onclick = () => changeTrack(1);
-    ui.hangar.onclick = () => {
-        tap();
-        hangar();
-    };
-    ui.controls.onclick = () => {
-        tap();
-        howTo();
-    };
-    ui.audio.onclick = mute;
-    ui.expand.onclick = fullscreen;
-    ui.records.onclick = () => {
-        tap();
-        records();
-    };
-    if (!document.fullscreenEnabled) ui.expand.hidden = true;
-    document.addEventListener("fullscreenchange", () =>
-        controlName(
-            ui.expand,
-            document.fullscreenElement ? "small" : "full",
-            document.fullscreenElement ? "Exit fullscreen" : "Fullscreen",
-        ),
-    );
-    ui.overlay.onclick = (e) => {
-        if (e.target === ui.overlay && dialog !== "results") {
-            if (dialog === "paused") resume();
-            else dismiss();
-        }
-    };
-    ui.pauseButton.onclick = () => {
-        tap();
-        pause();
-    };
-    window.addEventListener("blur", () => {
-        resetKeys();
-        if (state === "racing" || state === "count") pause();
-    });
-    document.addEventListener("visibilitychange", () => {
-        if (document.hidden) {
-            resetKeys();
-            pause();
-        }
-    });
-    document.addEventListener("keydown", (e) => {
-        if (e.ctrlKey || e.altKey || e.metaKey) return;
-        let key = e.code;
-        if (key === "KeyM" && !e.repeat) {
-            mute();
-            return;
-        }
-        if (key === "KeyF" && !e.repeat) {
-            fullscreen();
-            return;
-        }
-        if (dialog) {
-            if (key === "Escape" && !e.repeat) {
-                if (state === "paused") resume();
-                else if (state === "results") menu();
-                else dismiss();
-            }
-            if (key === "KeyP" && state === "paused" && !e.repeat) resume();
-            if (key === "Enter" && document.activeElement === ui.panel) {
-                e.preventDefault();
-                ui.panel.querySelector<HTMLElement>(".primary:not([disabled])")?.click();
-            }
-            return;
-        }
-        if (state === "menu") {
-            if (key === "ArrowRight" || key === "ArrowLeft")
-                changeTrack(key === "ArrowRight" ? 1 : -1);
-            if (
-                (key === "Enter" || key === "Space") &&
-                !e.repeat &&
-                document.activeElement.tagName !== "BUTTON"
-            ) {
-                e.preventDefault();
-                begin();
-            }
-            return;
-        }
-        if (state === "count" || state === "racing") {
-            if (
-                [
-                    "KeyA",
-                    "ArrowLeft",
-                    "KeyD",
-                    "ArrowRight",
-                    "Space",
-                    "ShiftLeft",
-                    "ShiftRight",
-                    "Escape",
-                    "KeyP",
-                ].includes(key)
-            ) {
-                e.preventDefault();
-                held.add(key);
-                if (key === "Space" && !e.repeat) boostTap = 0.23;
-                if ((key === "Escape" || key === "KeyP") && !e.repeat) pause();
-            }
-        }
-    });
-    document.addEventListener("keyup", (e) => held.delete(e.code));
-    for (let key of ["left", "right", "boost"]) {
-        let el = ui[key];
-        el.addEventListener("pointerdown", (e) => {
-            e.preventDefault();
-            el.setPointerCapture(e.pointerId);
-            pointers.set(e.pointerId, key);
-            el.classList.add("pressed");
-            if (key === "boost") boostTap = 0.28;
-        });
-        el.onpointercancel =
-            el.onpointerup =
-            el.onlostpointercapture =
-                (e) => {
-                    pointers.delete(e.pointerId);
-                    el.classList.remove("pressed");
-                };
+
+function getPlayerInput(): PlayerInput {
+    const isLeftSteering =
+        heldKeyboardKeys.has("KeyA") ||
+        heldKeyboardKeys.has("ArrowLeft") ||
+        hasActivePointerControl("left");
+    const isRightSteering =
+        heldKeyboardKeys.has("KeyD") ||
+        heldKeyboardKeys.has("ArrowRight") ||
+        hasActivePointerControl("right");
+    let steeringInput = Number(isRightSteering) - Number(isLeftSteering);
+
+    if (customSteering && steeringInput === 0) {
+        const lateralSteeringError =
+            customSteering.targetLateralPosition - getCurrentRace().ship.lateralPosition;
+        steeringInput = clampToRange(
+            lateralSteeringError * 0.44,
+            -MAXIMUM_STEERING_INPUT,
+            MAXIMUM_STEERING_INPUT,
+        );
     }
-    ui.hud.addEventListener("pointerdown", (e) => {
-        if ((e.target as Element | null)?.closest("button") || customSteer || !race) return;
-        if (e.button !== 0) return;
-        ui.hud.setPointerCapture(e.pointerId);
-        customSteer = { id: e.pointerId, x: e.clientX, base: race.ship.x, target: race.ship.x };
-    });
-    ui.hud.onpointermove = (e) => {
-        if (e.pointerId === customSteer?.id)
-            customSteer.target = clamp(
-                customSteer.base + ((e.clientX - customSteer.x) * 52) / min(innerWidth, 950),
-                -19,
-                19,
+
+    const isBoosting =
+        boostTapDurationSeconds > 0 ||
+        heldKeyboardKeys.has("Space") ||
+        heldKeyboardKeys.has("ShiftLeft") ||
+        heldKeyboardKeys.has("ShiftRight") ||
+        hasActivePointerControl("boost");
+
+    return { steeringInput, isBoosting };
+}
+
+function advanceGameState(deltaSeconds: number): void {
+    const activeRace = getCurrentRace();
+
+    if (screenState === "count") {
+        countdownSeconds -= deltaSeconds;
+        const countdownNumber = Math.ceil(countdownSeconds);
+
+        if (countdownNumber !== previousCountdownNumber) {
+            previousCountdownNumber = countdownNumber;
+            uiElements.callout.textContent = countdownNumber > 0 ? String(countdownNumber) : "GO";
+            audioManager.playSoundEffect(countdownNumber > 0 ? "tick" : "start");
+        }
+
+        if (countdownSeconds <= 0) {
+            screenState = "racing";
+            countdownSeconds = 0;
+        }
+    } else if (screenState === "racing") {
+        const playerInput = getPlayerInput();
+        boostTapDurationSeconds = maximum(0, boostTapDurationSeconds - deltaSeconds);
+        simulationTimeAccumulatorSeconds += deltaSeconds;
+
+        while (
+            simulationTimeAccumulatorSeconds >= simulationStepSeconds &&
+            !activeRace.isFinished
+        ) {
+            activeRace.advanceSimulation(
+                simulationStepSeconds,
+                playerInput.steeringInput,
+                playerInput.isBoosting,
             );
-    };
-    ui.hud.onpointerup =
-        ui.hud.onpointercancel =
-        ui.hud.onlostpointercapture =
-            (e) => {
-                if (e.pointerId === customSteer?.id) customSteer = null;
-            };
-    ui.scene.addEventListener("webglcontextlost", (e) => {
-        e.preventDefault();
-        pause();
-    });
-    ui.scene.addEventListener("webglcontextrestored", () => {
-        renderer = new Renderer(ui.scene as HTMLCanvasElement);
-    });
-    requestAnimationFrame(frame);
+            simulationTimeAccumulatorSeconds -= simulationStepSeconds;
+        }
+
+        if (activeRace.elapsedTime > 0.7) {
+            uiElements.callout.textContent = "";
+        }
+    } else if (screenState === "coast") {
+        coastDurationSeconds += deltaSeconds;
+
+        if (coastDurationSeconds > 1.27) {
+            showRaceResults();
+            return;
+        }
+    }
+
+    if (screenState === "count" || screenState === "racing") {
+        updateRaceHud();
+    }
+
+    const renderer = getActiveRenderer();
+    renderer.render(
+        activeRace,
+        animationElapsedSeconds,
+        countdownSeconds / COUNTDOWN_DURATION_SECONDS,
+        prefersReducedMotion,
+    );
+    drawGameEffects(renderer, activeRace, animationElapsedSeconds, prefersReducedMotion);
+    audioManager.updateEngineSound(screenState === "coast" ? null : activeRace.ship);
+
+    if (activeRace.isFinished && screenState === "racing") {
+        finishRace();
+    }
 }
-connect();
+
+function getActiveRenderer(): WebGLRenderer | SoftwareRenderer {
+    if (!activeRenderer) {
+        throw new Error("The race renderer has not been initialized.");
+    }
+
+    return activeRenderer;
+}
+
+const FRAME_DELTA_SECONDS_LIMIT = 0.09;
+const FRAME_TIME_SLOW_THRESHOLD_MILLISECONDS = 27;
+const FRAME_TIME_SLOW_SAMPLE_LIMIT = 64;
+const MINIMUM_RENDER_SCALE = 0.55;
+const RENDER_SCALE_REDUCTION = 0.8;
+let averageFrameTimeMilliseconds = 16;
+let slowFrameCount = 0;
+
+function renderAnimationFrame(animationTimestampMilliseconds: number): void {
+    const elapsedFrameMilliseconds = maximum(
+        0,
+        animationTimestampMilliseconds - previousAnimationTimestampMilliseconds,
+    );
+    const deltaSeconds = minimum(FRAME_DELTA_SECONDS_LIMIT, elapsedFrameMilliseconds * 0.001);
+    previousAnimationTimestampMilliseconds = animationTimestampMilliseconds;
+    animationElapsedSeconds += deltaSeconds;
+
+    if (screenState === "menu") {
+        if (activeDialogName === "hangar" && hangarRenderer) {
+            if (!isShipBeingDragged && !prefersReducedMotion) {
+                shipDisplayAngleRadians += deltaSeconds * 0.16;
+            }
+
+            hangarRenderer.renderHangarShip(
+                shipPaints[pendingPaintIndex].paintColor,
+                shipDisplayAngleRadians,
+                animationElapsedSeconds,
+            );
+        }
+
+        if (
+            activeDialogName === "" &&
+            !prefersReducedMotion &&
+            animationElapsedSeconds > speedParticlePhaseSeconds
+        ) {
+            drawSpeedParticles(animationElapsedSeconds);
+            speedParticlePhaseSeconds = animationElapsedSeconds + 1 / 30;
+        }
+    } else if (screenState === "count" || screenState === "racing" || screenState === "coast") {
+        averageFrameTimeMilliseconds = interpolateLinearly(
+            averageFrameTimeMilliseconds,
+            elapsedFrameMilliseconds,
+            0.036,
+        );
+
+        const renderer = getActiveRenderer();
+
+        if (
+            averageFrameTimeMilliseconds > FRAME_TIME_SLOW_THRESHOLD_MILLISECONDS &&
+            ++slowFrameCount > FRAME_TIME_SLOW_SAMPLE_LIMIT &&
+            renderer.scale > MINIMUM_RENDER_SCALE
+        ) {
+            renderer.scale = maximum(MINIMUM_RENDER_SCALE, renderer.scale * RENDER_SCALE_REDUCTION);
+            slowFrameCount = 0;
+            averageFrameTimeMilliseconds = 16;
+        }
+
+        advanceGameState(deltaSeconds);
+    }
+
+    window.requestAnimationFrame(renderAnimationFrame);
+}
+function openCourseSelectionFromButton(): void {
+    playTapSound();
+    showCourseSelectionDialog();
+}
+
+function openHangarFromButton(): void {
+    playTapSound();
+    showHangar();
+}
+
+function openInstructionsFromButton(): void {
+    playTapSound();
+    showInstructions();
+}
+
+function openRecordsFromButton(): void {
+    playTapSound();
+    showPersonalRecords();
+}
+
+function selectPreviousCourseFromButton(): void {
+    changeSelectedCourse(-1);
+}
+
+function selectNextCourseFromButton(): void {
+    changeSelectedCourse(1);
+}
+
+function pauseFromButton(): void {
+    playTapSound();
+    pauseRace();
+}
+
+function handleFullscreenChange(): void {
+    setAccessibleControlName(
+        uiElements.expand,
+        document.fullscreenElement ? "small" : "full",
+        document.fullscreenElement ? "Exit fullscreen" : "Fullscreen",
+    );
+}
+
+function handleOverlayClick(event: MouseEvent): void {
+    if (event.target !== uiElements.overlay || activeDialogName === "results") {
+        return;
+    }
+
+    if (activeDialogName === "paused") {
+        resumeRace();
+    } else {
+        dismissDialog();
+    }
+}
+
+function handleWindowBlur(): void {
+    resetInputState();
+
+    if (screenState === "racing" || screenState === "count") {
+        pauseRace();
+    }
+}
+
+function handleDocumentVisibilityChange(): void {
+    if (document.hidden) {
+        resetInputState();
+        pauseRace();
+    }
+}
+
+function handleGameKeyDown(event: KeyboardEvent): void {
+    if (event.ctrlKey || event.altKey || event.metaKey) {
+        return;
+    }
+
+    const keyboardCode = event.code;
+
+    if (keyboardCode === "KeyM" && !event.repeat) {
+        toggleAudio();
+        return;
+    }
+
+    if (keyboardCode === "KeyF" && !event.repeat) {
+        toggleFullscreen();
+        return;
+    }
+
+    if (activeDialogName !== "") {
+        handleDialogKeyDown(event);
+        return;
+    }
+
+    if (screenState === "menu") {
+        if (keyboardCode === "ArrowRight" || keyboardCode === "ArrowLeft") {
+            changeSelectedCourse(keyboardCode === "ArrowRight" ? 1 : -1);
+        }
+
+        if (
+            (keyboardCode === "Enter" || keyboardCode === "Space") &&
+            !event.repeat &&
+            document.activeElement?.tagName !== "BUTTON"
+        ) {
+            event.preventDefault();
+            beginRace();
+        }
+
+        return;
+    }
+
+    if (screenState !== "count" && screenState !== "racing") {
+        return;
+    }
+
+    if (!isRaceControlKey(keyboardCode)) {
+        return;
+    }
+
+    event.preventDefault();
+    heldKeyboardKeys.add(keyboardCode);
+
+    if (keyboardCode === "Space" && !event.repeat) {
+        boostTapDurationSeconds = 0.23;
+    }
+
+    if ((keyboardCode === "Escape" || keyboardCode === "KeyP") && !event.repeat) {
+        pauseRace();
+    }
+}
+
+function handleDialogKeyDown(event: KeyboardEvent): void {
+    const keyboardCode = event.code;
+
+    if (keyboardCode === "Escape" && !event.repeat) {
+        if (screenState === "paused") {
+            resumeRace();
+        } else if (screenState === "results") {
+            showMainMenu();
+        } else {
+            dismissDialog();
+        }
+    }
+
+    if (keyboardCode === "KeyP" && screenState === "paused" && !event.repeat) {
+        resumeRace();
+    }
+
+    if (keyboardCode === "Enter" && document.activeElement === uiElements.panel) {
+        event.preventDefault();
+        uiElements.panel.querySelector<HTMLElement>(".primary:not([disabled])")?.click();
+    }
+}
+
+function isRaceControlKey(keyboardCode: string): boolean {
+    return (
+        keyboardCode === "KeyA" ||
+        keyboardCode === "ArrowLeft" ||
+        keyboardCode === "KeyD" ||
+        keyboardCode === "ArrowRight" ||
+        keyboardCode === "Space" ||
+        keyboardCode === "ShiftLeft" ||
+        keyboardCode === "ShiftRight" ||
+        keyboardCode === "Escape" ||
+        keyboardCode === "KeyP"
+    );
+}
+
+function handleGameKeyUp(event: KeyboardEvent): void {
+    heldKeyboardKeys.delete(event.code);
+}
+
+function handleControlPointerDown(event: PointerEvent): void {
+    const controlElement = event.currentTarget;
+
+    if (!(controlElement instanceof HTMLElement)) {
+        return;
+    }
+
+    const pointerControlName = controlElement.id;
+    event.preventDefault();
+    controlElement.setPointerCapture(event.pointerId);
+    activePointerControls.set(event.pointerId, pointerControlName);
+    controlElement.classList.add("pressed");
+
+    if (pointerControlName === "boost") {
+        boostTapDurationSeconds = 0.28;
+    }
+}
+
+function handleControlPointerEnd(event: PointerEvent): void {
+    activePointerControls.delete(event.pointerId);
+
+    const controlElement = event.currentTarget;
+
+    if (controlElement instanceof HTMLElement) {
+        controlElement.classList.remove("pressed");
+    }
+}
+
+function handleHudPointerDown(event: PointerEvent): void {
+    if (event.target instanceof Element && event.target.closest("button")) {
+        return;
+    }
+
+    if (customSteering || !currentRace || event.button !== 0) {
+        return;
+    }
+
+    uiElements.hud.setPointerCapture(event.pointerId);
+    const playerLateralPosition = currentRace.ship.lateralPosition;
+    customSteering = {
+        pointerId: event.pointerId,
+        startPointerClientX: event.clientX,
+        startingLateralPosition: playerLateralPosition,
+        targetLateralPosition: playerLateralPosition,
+    };
+}
+
+function handleHudPointerMove(event: PointerEvent): void {
+    if (!customSteering || event.pointerId !== customSteering.pointerId) {
+        return;
+    }
+
+    const pointerDeltaX = event.clientX - customSteering.startPointerClientX;
+    const pointerScaleWidth = minimum(innerWidth, STEERING_DRAG_REFERENCE_WIDTH);
+    const desiredLateralPosition =
+        customSteering.startingLateralPosition +
+        (pointerDeltaX * STEERING_DRAG_SCALE) / pointerScaleWidth;
+    customSteering.targetLateralPosition = clampToRange(
+        desiredLateralPosition,
+        -STEERING_DRAG_RANGE,
+        STEERING_DRAG_RANGE,
+    );
+}
+
+function handleHudPointerEnd(event: PointerEvent): void {
+    if (customSteering && event.pointerId === customSteering.pointerId) {
+        customSteering = null;
+    }
+}
+
+function handleWebGlContextLost(event: Event): void {
+    event.preventDefault();
+    pauseRace();
+}
+
+function handleWebGlContextRestored(): void {
+    activeRenderer = new WebGLRenderer(getRequiredCanvasElement("scene"));
+}
+
+function connectGameInterface(): void {
+    updateCourseSelectionDisplay();
+    updateAudioToggleControl();
+    uiElements.race.onclick = beginRace;
+    uiElements.track.onclick = openCourseSelectionFromButton;
+    uiElements.modeButton.onclick = openCourseSelectionFromButton;
+    uiElements.prev.onclick = selectPreviousCourseFromButton;
+    uiElements.nextTrack.onclick = selectNextCourseFromButton;
+    uiElements.hangar.onclick = openHangarFromButton;
+    uiElements.controls.onclick = openInstructionsFromButton;
+    uiElements.audio.onclick = toggleAudio;
+    uiElements.expand.onclick = toggleFullscreen;
+    uiElements.records.onclick = openRecordsFromButton;
+
+    if (!document.fullscreenEnabled) {
+        uiElements.expand.hidden = true;
+    }
+
+    document.addEventListener("fullscreenchange", handleFullscreenChange);
+    uiElements.overlay.onclick = handleOverlayClick;
+    uiElements.pauseButton.onclick = pauseFromButton;
+    window.addEventListener("blur", handleWindowBlur);
+    document.addEventListener("visibilitychange", handleDocumentVisibilityChange);
+    document.addEventListener("keydown", handleGameKeyDown);
+    document.addEventListener("keyup", handleGameKeyUp);
+
+    for (const pointerControlName of ["left", "right", "boost"]) {
+        const pointerControlElement = getRequiredElement(pointerControlName);
+        pointerControlElement.addEventListener("pointerdown", handleControlPointerDown);
+        pointerControlElement.addEventListener("pointercancel", handleControlPointerEnd);
+        pointerControlElement.addEventListener("pointerup", handleControlPointerEnd);
+        pointerControlElement.addEventListener("lostpointercapture", handleControlPointerEnd);
+    }
+
+    uiElements.hud.addEventListener("pointerdown", handleHudPointerDown);
+    uiElements.hud.addEventListener("pointermove", handleHudPointerMove);
+    uiElements.hud.addEventListener("pointerup", handleHudPointerEnd);
+    uiElements.hud.addEventListener("pointercancel", handleHudPointerEnd);
+    uiElements.hud.addEventListener("lostpointercapture", handleHudPointerEnd);
+    uiElements.scene.addEventListener("webglcontextlost", handleWebGlContextLost);
+    uiElements.scene.addEventListener("webglcontextrestored", handleWebGlContextRestored);
+    window.requestAnimationFrame(renderAnimationFrame);
+}
+
+connectGameInterface();
