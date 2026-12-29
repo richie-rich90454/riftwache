@@ -6,7 +6,7 @@
 
 ## Play
 
-[Open the Riftwache browser game](https://richie-rich90454.github.io/riftwache/). This is the expected GitHub Pages project URL; the maintainer still needs to confirm the live Pages deployment and source setting.
+[Open the Riftwache browser game](https://richie-rich90454.github.io/riftwache/). GitHub Pages is configured to deploy through the repository's Actions workflow, and the live page has been verified.
 
 The game is designed for desktop and mobile browsers. Race records, settings, and time-trial ghosts stay in local browser storage on the current device and origin.
 
