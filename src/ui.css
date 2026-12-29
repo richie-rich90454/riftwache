@@ -43,21 +43,98 @@ body {
 #game {
     isolation: isolate;
 }
-#defs {
-    position: absolute;
-    width: 0;
-    height: 0;
-}
-svg:not(h1 svg) {
+.icon {
     width: 1.45em;
     height: 1.45em;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.9;
-    stroke-linejoin: round;
-    stroke-linecap: round;
     display: block;
     flex: none;
+    background-color: currentColor;
+    -webkit-mask-position: center;
+    mask-position: center;
+    -webkit-mask-repeat: no-repeat;
+    mask-repeat: no-repeat;
+    -webkit-mask-size: contain;
+    mask-size: contain;
+}
+.icon.sound {
+    -webkit-mask-image: url("./assets/icons/sound.svg?no-inline");
+    mask-image: url("./assets/icons/sound.svg?no-inline");
+}
+.icon.mute {
+    -webkit-mask-image: url("./assets/icons/mute.svg?no-inline");
+    mask-image: url("./assets/icons/mute.svg?no-inline");
+}
+.icon.full {
+    -webkit-mask-image: url("./assets/icons/full.svg?no-inline");
+    mask-image: url("./assets/icons/full.svg?no-inline");
+}
+.icon.small {
+    -webkit-mask-image: url("./assets/icons/small.svg?no-inline");
+    mask-image: url("./assets/icons/small.svg?no-inline");
+}
+.icon.prize {
+    -webkit-mask-image: url("./assets/icons/prize.svg?no-inline");
+    mask-image: url("./assets/icons/prize.svg?no-inline");
+}
+.icon.flag {
+    -webkit-mask-image: url("./assets/icons/flag.svg?no-inline");
+    mask-image: url("./assets/icons/flag.svg?no-inline");
+}
+.icon.jet {
+    -webkit-mask-image: url("./assets/icons/jet.svg?no-inline");
+    mask-image: url("./assets/icons/jet.svg?no-inline");
+}
+.icon.gamepad {
+    -webkit-mask-image: url("./assets/icons/gamepad.svg?no-inline");
+    mask-image: url("./assets/icons/gamepad.svg?no-inline");
+}
+.icon.close {
+    -webkit-mask-image: url("./assets/icons/close.svg?no-inline");
+    mask-image: url("./assets/icons/close.svg?no-inline");
+}
+.icon.back {
+    -webkit-mask-image: url("./assets/icons/back.svg?no-inline");
+    mask-image: url("./assets/icons/back.svg?no-inline");
+}
+.icon.next {
+    -webkit-mask-image: url("./assets/icons/next.svg?no-inline");
+    mask-image: url("./assets/icons/next.svg?no-inline");
+}
+.icon.time {
+    -webkit-mask-image: url("./assets/icons/time.svg?no-inline");
+    mask-image: url("./assets/icons/time.svg?no-inline");
+}
+.icon.start {
+    -webkit-mask-image: url("./assets/icons/start.svg?no-inline");
+    mask-image: url("./assets/icons/start.svg?no-inline");
+}
+.icon.pause {
+    -webkit-mask-image: url("./assets/icons/pause.svg?no-inline");
+    mask-image: url("./assets/icons/pause.svg?no-inline");
+}
+.icon.bolt {
+    -webkit-mask-image: url("./assets/icons/bolt.svg?no-inline");
+    mask-image: url("./assets/icons/bolt.svg?no-inline");
+}
+.icon.check {
+    -webkit-mask-image: url("./assets/icons/check.svg?no-inline");
+    mask-image: url("./assets/icons/check.svg?no-inline");
+}
+.icon.lock {
+    -webkit-mask-image: url("./assets/icons/lock.svg?no-inline");
+    mask-image: url("./assets/icons/lock.svg?no-inline");
+}
+.icon.repeat {
+    -webkit-mask-image: url("./assets/icons/repeat.svg?no-inline");
+    mask-image: url("./assets/icons/repeat.svg?no-inline");
+}
+.icon.home {
+    -webkit-mask-image: url("./assets/icons/home.svg?no-inline");
+    mask-image: url("./assets/icons/home.svg?no-inline");
+}
+.icon.route {
+    -webkit-mask-image: url("./assets/icons/route.svg?no-inline");
+    mask-image: url("./assets/icons/route.svg?no-inline");
 }
 button {
     font: inherit;
@@ -108,13 +185,35 @@ button:disabled {
     transform: translateY(-50%);
 }
 h1 {
-    margin: 0 0 clamp(32px, 6.7vh, 86px) -1.1%;
+    margin: 0 0 14px -1.1%;
     line-height: 0;
     filter: drop-shadow(0px 5px 15px #00101e36);
 }
-h1 svg {
+h1 img {
     width: 100%;
     overflow: visible;
+}
+.tagline {
+    margin: 0 0 clamp(32px, 6.7vh, 86px) 1%;
+    color: #d6eaf3;
+    font-size: clamp(12px, 0.95vw, 16px);
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    text-shadow: 0 2px 10px #01182e;
+    text-transform: uppercase;
+}
+.noScript {
+    position: fixed;
+    z-index: 20;
+    right: var(--pad);
+    bottom: var(--margin);
+    left: var(--pad);
+    padding: 16px 20px;
+    border: 1px solid var(--edge);
+    border-radius: 10px;
+    background: var(--glass);
+    color: white;
+    text-align: center;
 }
 .menuActions {
     width: max(68%, 292px);
@@ -149,10 +248,9 @@ h1 svg {
         box-shadow 0.2s;
     box-shadow: 0 5px 32px #061b3638;
 }
-.primary svg {
+.primary .icon {
     width: 1em !important;
     height: 1em !important;
-    stroke-width: 1.7 !important;
 }
 .primary i {
     position: absolute;
@@ -176,8 +274,8 @@ h1 svg {
     text-shadow: 0 2px 10px #01182e;
     min-height: 44px;
 }
-.subactions button svg,
-#modeButton svg {
+.subactions button .icon,
+#modeButton .icon {
     filter: drop-shadow(0 1px 5px #01182e);
 }
 .utilities {
@@ -271,7 +369,7 @@ h1 svg {
     border-radius: 30px;
     font-size: clamp(15px, 1.1vw, 20px);
 }
-#modeButton svg {
+#modeButton .icon {
     width: 1.16em;
 }
 #overlay {
@@ -347,7 +445,7 @@ p {
     padding: 14px 0;
     border-top: 1px solid #caedff23;
 }
-#panel .row svg {
+#panel .row .icon {
     width: 30px;
     height: 30px;
     color: var(--aqua);
@@ -507,7 +605,7 @@ kbd {
     place-items: center;
     color: #051427;
 }
-.paint svg {
+.paint .icon {
     color: #031629;
     filter: drop-shadow(0 0 2px #fff7);
 }
@@ -674,7 +772,7 @@ kbd {
     gap: 0.5em;
     line-height: 1.2;
 }
-.boostLabel svg {
+.boostLabel .icon {
     color: var(--aqua);
 }
 .boostLabel kbd {
@@ -877,6 +975,14 @@ kbd {
         width: min(70vw, 41vh);
         filter: drop-shadow(0px 3px 12px #00132782);
     }
+    .tagline {
+        position: absolute;
+        left: var(--pad);
+        top: 24%;
+        width: min(70vw, 41vh);
+        margin: 0;
+        font-size: clamp(10px, 2.8vw, 14px);
+    }
     .menuActions {
         position: absolute;
         bottom: 18.4%;
@@ -1012,7 +1118,11 @@ kbd {
         width: min(38vw, 72vh);
     }
     h1 {
-        margin: 0 0 6vh;
+        margin: 0 0 2vh -1.1%;
+    }
+    .tagline {
+        margin-bottom: 2vh;
+        font-size: 11px;
     }
     .menuActions {
         width: clamp(206px, 28vw, 270px);
